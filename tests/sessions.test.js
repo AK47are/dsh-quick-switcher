@@ -246,11 +246,11 @@ test("entries carry the canonical id key and the short code", () => {
   assert.equal(entries[0].shortId, "63cb1fd1");
 });
 
-test("an id too short to search shows no short code", () => {
+test("a short id still shows its short code", () => {
   const list = listOf([session({ id: "ab", title: "Tiny", updatedAt: 100 })]);
   const { entries } = collectSessionEntries(list, emptyWorkspaces, new Map(), false);
   assert.equal(entries[0].idKey, "ab");
-  assert.equal(entries[0].shortId, "");
+  assert.equal(entries[0].shortId, "ab");
 });
 
 /**

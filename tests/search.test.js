@@ -99,19 +99,35 @@ const idEntries = [
   idEntry("s2", "Parser fix", "deadbeefcafe0000"),
 ];
 
-test("an id matches only from its head and only from four characters", () => {
+test("an id matches from its head at any query length", () => {
+  assert.deepEqual(
+    filterEntries(idEntries, "6").map((row) => row.entry.id),
+    ["s1"],
+  );
+  assert.deepEqual(
+    filterEntries(idEntries, "63").map((row) => row.entry.id),
+    ["s1"],
+  );
   assert.deepEqual(
     filterEntries(idEntries, "63cb").map((row) => row.entry.id),
     ["s1"],
   );
-  assert.deepEqual(filterEntries(idEntries, "63c"), []);
   assert.deepEqual(filterEntries(idEntries, "1fd1"), []);
 });
 
-test("a one-letter query never matches an id, even when the id contains it", () => {
+test("a one-letter query matches an id only from its head", () => {
   const rows = [idEntry("s1", "Inbox", "deadbeefcafe")];
+  assert.deepEqual(
+    filterEntries(rows, "d").map((row) => row.entry.id),
+    ["s1"],
+  );
   assert.deepEqual(filterEntries(rows, "a"), []);
-  assert.deepEqual(filterEntries(rows, "f"), []);
+});
+
+test("a query that normalizes to an empty key matches no id", () => {
+  const rows = [idEntry("s1", "Inbox", "deadbeefcafe")];
+  assert.deepEqual(filterEntries(rows, "-"), []);
+  assert.deepEqual(filterEntries(rows, "session-"), []);
 });
 
 test("a pasted id matches with its session prefix and hyphens", () => {

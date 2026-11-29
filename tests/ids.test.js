@@ -1,11 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
-  ID_PREFIX_MIN,
-  SHORT_ID_LENGTH,
-  idKeyOf,
-  shortIdOf,
-} from "../src/core/lib/ids.js";
+import { SHORT_ID_LENGTH, idKeyOf, shortIdOf } from "../src/core/lib/ids.js";
 
 test("the key drops the session prefix, the hyphens, and the case", () => {
   assert.equal(idKeyOf("session-63CB1FD1-27b3-4b86"), "63cb1fd127b34b86");
@@ -28,10 +23,11 @@ test("the short code is the first eight key characters", () => {
   assert.equal(shortIdOf("main"), "main");
 });
 
-test("an id too short to search gets no short code", () => {
-  assert.equal(ID_PREFIX_MIN, 4);
-  assert.equal(shortIdOf("abc"), "");
-  assert.equal(shortIdOf("session-1"), "");
+test("every non-empty key gets a short code, however short", () => {
+  assert.equal(shortIdOf("abc"), "abc");
+  assert.equal(shortIdOf("a"), "a");
+  assert.equal(shortIdOf("session-1"), "1");
+  assert.equal(shortIdOf("session-"), "");
   assert.equal(shortIdOf(""), "");
   assert.equal(shortIdOf(undefined), "");
 });

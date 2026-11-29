@@ -27,7 +27,7 @@ export function createSessionRow({ t, openSession }) {
       });
     }
     // The short id explains why an id query kept this row and lets the user
-    // compare it with a copied id; a row whose id is too short renders none.
+    // compare it with a copied id; every non-empty key shows one.
     if (entry.shortId) {
       meta.push({ text: entry.shortId, className: "dqs-session-id" });
     }

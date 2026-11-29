@@ -1,15 +1,5 @@
 /* Canonical form of a session id, shared by the row display and the search. */
 
-/**
- * Characters a query needs before it may match a session id.
- *
- * DSH mints ids as `session-<uuid>`, and a uuid only contains 0-9a-f, so a
- * one-letter query would prefix-match a large share of the session list and
- * drown the title hits the switcher exists for. Four characters also cover the
- * first half of the short code a row shows, which is what a user retypes.
- */
-export const ID_PREFIX_MIN = 4;
-
 /** Length of the short code the session row shows next to the time. */
 export const SHORT_ID_LENGTH = 8;
 
@@ -33,11 +23,13 @@ export function idKeyOf(value) {
 /**
  * The short code displayed under a session title.
  *
- * Only keys long enough to be searched get a code, so every code a row shows
- * can actually be typed into the input; a custom id shorter than the match
- * floor renders no code instead of an unsearchable fragment.
+ * Every non-empty key is searchable from its first character, so every key
+ * gets a code: the row can then be compared against a copied id or the
+ * fragment that just found it. An id that normalizes to nothing (for example
+ * `session-` alone) renders no code instead of an empty chip, and a key
+ * shorter than the code length shows as itself.
  */
 export function shortIdOf(value) {
   const key = idKeyOf(value);
-  return key.length >= ID_PREFIX_MIN ? key.slice(0, SHORT_ID_LENGTH) : "";
+  return key === "" ? "" : key.slice(0, SHORT_ID_LENGTH);
 }

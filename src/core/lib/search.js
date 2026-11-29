@@ -1,6 +1,6 @@
 /* Whole-query fuzzy ranking shared by every matcher. */
 
-import { ID_PREFIX_MIN, idKeyOf } from "./ids.js";
+import { idKeyOf } from "./ids.js";
 
 export const RESULT_LIMIT = 50;
 
@@ -165,11 +165,16 @@ export function fuzzyMatch(text, query) {
  * highlight. Empty input keeps the matcher's own order; every matcher supplies its
  * base order before calling this function.
  *
- * `idKey` is an optional second secondary field with its own rule: a query of
- * at least `ID_PREFIX_MIN` characters matches when it is a prefix, so a pasted
- * session id never competes as a fuzzy subsequence and a one-letter query
- * cannot flood the list with every uuid. The prefix hit scores like a
- * contiguous start alignment and keeps the same penalty and no highlight.
+ * `idKey` is an optional second secondary field with its own rule: any query
+ * whose normalized form is not empty matches when it is a prefix of the key,
+ * so a pasted session id, the first character of a short code, and everything
+ * between all keep the rows whose key starts there. There is no length floor:
+ * a query as short as one character still identifies those rows, because
+ * dropping them would leave the list empty for a query that visibly belongs
+ * to a session. The empty form is the one guard, since a query of only
+ * hyphens would otherwise prefix-match every row. The hit stays secondary
+ * (a title hit always leads), scores like a contiguous start alignment, and
+ * carries no title highlight.
  *
  * `limit` defaults to the panel's shared result cap. History raises it because
  * one prompt row is a single line and the matcher caps its own collection first.
@@ -210,11 +215,12 @@ export function filterEntries(entries, query, limit = RESULT_LIMIT) {
       continue;
     }
     // A pasted id is one contiguous run, so it gets a prefix rule rather than
-    // the fuzzy alignment. The floor keeps a stray letter from hitting most
-    // uuids, and head-only matching keeps the hit verifiable against the short
-    // code the row shows. Id hits stay secondary, so a title hit always leads.
+    // the fuzzy alignment. Head-only matching keeps the hit verifiable against
+    // the short code the row shows, and the non-empty guard keeps a query of
+    // only hyphens from matching every row. Id hits stay secondary, so a title
+    // hit always leads.
     if (
-      idNeedle.length >= ID_PREFIX_MIN &&
+      idNeedle.length > 0 &&
       typeof entry.idKey === "string" &&
       entry.idKey.startsWith(idText)
     ) {

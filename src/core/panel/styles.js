@@ -29,23 +29,35 @@ export const STYLE = `
         outline: none;
       }
       .dqs-search {
+        box-sizing: border-box;
         display: flex;
         flex: 0 0 auto;
-        align-items: center;
+        /* The query box soft-wraps, so the symbols pin to its first line
+           instead of centering against a multi-line block. The margins line
+           each symbol up with the 22px first line: 8px header padding + 9px
+           textarea padding + 11px to the line's center. */
+        align-items: flex-start;
         gap: 10px;
         min-height: 56px;
-        padding: 0 12px 0 18px;
+        padding: 8px 12px 8px 18px;
         border-bottom: 0.5px solid var(--dsw-alias-border-l1);
         color: var(--dsw-alias-label-secondary);
       }
       .dqs-search-icon {
         flex: 0 0 auto;
+        margin-top: 11px;
         opacity: 0.7;
       }
       .dqs-input {
+        box-sizing: border-box;
         flex: 1 1 auto;
         min-width: 0;
         height: 40px;
+        /* Five lines of 22px plus the 9px top and bottom padding. The shell's
+           inputBoxMetrics clamps to the same cap and turns on the scrollbar;
+           keep both numbers in step. */
+        max-height: 128px;
+        padding: 9px 0;
         border: 0;
         outline: none;
         background: transparent;
@@ -53,6 +65,9 @@ export const STYLE = `
         font: inherit;
         font-size: 15px;
         line-height: 22px;
+        overflow-wrap: anywhere;
+        resize: none;
+        overflow-y: hidden;
       }
       .dqs-input::placeholder {
         color: var(--dsw-alias-label-secondary);
@@ -65,6 +80,7 @@ export const STYLE = `
         justify-content: center;
         width: 28px;
         height: 28px;
+        margin-top: 6px;
         padding: 0;
         border: 0;
         border-radius: 8px;

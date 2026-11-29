@@ -3,6 +3,7 @@
 import React from "react";
 import { createPointerGate, getPointerBaseline } from "./pointer.js";
 import { digitRowIndex } from "./digit-jump.js";
+import { INPUT_MIN_HEIGHT, inputBoxMetrics, normalizeQueryInput } from "./input.js";
 import { CloseGlyph, RowView, SearchGlyph } from "./rows.js";
 import { Hints } from "./hints.js";
 import { STYLE } from "./styles.js";
@@ -58,6 +59,38 @@ export function SwitcherShell({
   const rowRefs = React.useRef(new Map());
   const mountedRef = React.useRef(null);
   const reportedViewErrors = React.useRef(new Set());
+
+  /**
+   * Fit the query box to its soft-wrapped content.
+   *
+   * The textarea's height must follow the rendered text, not its value's line
+   * count: wrapping depends on the card width, so a resize can change the
+   * height without the query changing. Writing the one-line height first is
+   * what lets `scrollHeight` report the full content after a previous clamp;
+   * measuring while the old inline height is still applied would read the
+   * clamped box and shrink a five-line input back to five lines forever.
+   * Five lines is the cap from `inputBoxMetrics`, and past it the textarea
+   * gets its own scrollbar instead of growing the panel header further.
+   */
+  const fitInput = React.useCallback(() => {
+    const input = inputRef.current;
+    if (!input) return;
+    input.style.height = `${INPUT_MIN_HEIGHT}px`;
+    const metrics = inputBoxMetrics(input.scrollHeight);
+    input.style.height = `${metrics.height}px`;
+    input.style.overflowY = metrics.isOverflowing ? "auto" : "hidden";
+  }, []);
+
+  React.useLayoutEffect(() => {
+    fitInput();
+  }, [fitInput, query]);
+
+  React.useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    const onResize = () => fitInput();
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [fitInput]);
   const queryRef = React.useRef(query);
   queryRef.current = query;
   const latest = React.useRef({ currentSessionId, activePanelId, pending });
@@ -313,12 +346,54 @@ export function SwitcherShell({
     }
   };
 
-  const onQueryChange = (value) => {
+  const onQueryChange = (raw) => {
+    // The box wraps for display only: a newline pasted or composed into it
+    // becomes a space, so every matcher, trigger and record still sees one
+    // logical line. This is also the safety net for an IME commit that lands
+    // a line break after the composition guard let the key through.
+    const value = normalizeQueryInput(raw);
     const next = mounted.resolve(value);
     setQuery(value);
     setError(null);
     setNotice(null);
     setSelected(firstContentIndex(next.view.rows));
+  };
+
+  /**
+   * Paste keeps the query on one logical line.
+   *
+   * Clipboard text without a line break takes the browser's normal path so
+   * undo and ordinary paste behavior stay native. A multi-line paste is
+   * flattened here instead of in `onQueryChange` because the textarea would
+   * briefly hold hard breaks and the caret would then be restored against a
+   * shorter value. A read-only box ignores paste like any other edit.
+   */
+  const onPaste = (event) => {
+    const input = event.currentTarget;
+    if (input.readOnly) return;
+    const text = event.clipboardData?.getData("text/plain");
+    if (typeof text !== "string" || !/[\r\n\u2028\u2029]/u.test(text)) return;
+    event.preventDefault();
+    const start = input.selectionStart ?? input.value.length;
+    const end = input.selectionEnd ?? start;
+    input.setRangeText(normalizeQueryInput(text), start, end, "end");
+    // React listens for the native input event; dispatching it after the
+    // range edit runs the same onChange path a typed character would, so the
+    // view, selection reset and error clearing stay in one place.
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+
+  /**
+   * Enter executes the highlighted row, never a line break.
+   *
+   * The panel handles Enter for list views, but a content view returns before
+   * that branch; the textarea's own guard keeps the locked question from
+   * growing a line when there is nothing to run.
+   */
+  const onInputKeyDown = (event) => {
+    if (event.key !== "Enter") return;
+    if (event.nativeEvent?.isComposing || event.isComposing) return;
+    event.preventDefault();
   };
 
   /**
@@ -379,7 +454,7 @@ export function SwitcherShell({
       const focusables =
         card === null
           ? [inputRef.current, closeRef.current].filter(Boolean)
-          : [...card.querySelectorAll('input, button, [tabindex="0"]')].filter(
+          : [...card.querySelectorAll('input, textarea, button, [tabindex="0"]')].filter(
               (node) => node.disabled !== true && node.getClientRects().length > 0,
             );
       if (focusables.length === 0) return;
@@ -525,11 +600,15 @@ export function SwitcherShell({
       "div",
       { key: "search", className: "dqs-search" },
       h(SearchGlyph),
-      h("input", {
+      h("textarea", {
         ref: inputRef,
         className: "dqs-input",
         value: query,
+        rows: 1,
+        wrap: "soft",
         onChange: (event) => onQueryChange(event.target.value),
+        onPaste,
+        onKeyDown: onInputKeyDown,
         onClick: onInputClick,
         placeholder: view.placeholder,
         "aria-label": view.searchAria,

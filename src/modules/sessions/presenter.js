@@ -3,6 +3,7 @@
 import React from "react";
 import { retainedSessionId } from "../../core/panel/displayed-session.js";
 import { projectSessionData } from "./projection.js";
+import { filterSessions } from "./search.js";
 
 /**
  * The overlay slot component that owns session data.
@@ -53,7 +54,9 @@ export function createSessionsPresenter({ api, shared, access, rowFor }) {
     );
 
     React.useEffect(() => {
-      shared.publish({ ...data, rowFor });
+      // `filterSessions` travels with the entries so the archive and workspace
+      // modules share the id rule without importing this module.
+      shared.publish({ ...data, rowFor, filterSessions });
     }, [data, shared, rowFor]);
 
     // Switching the sessions module off removes this slot, which unsubscribes

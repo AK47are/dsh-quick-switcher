@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import archive from "../src/modules/archive/client.js";
+import { filterSessions } from "../src/modules/sessions/search.js";
 
 const t = (key, params) => (params === undefined ? key : `${key}:${params.count}`);
 
@@ -105,7 +106,7 @@ function createHarness({ entries = [entryOf()], unarchive, open } = {}) {
   const spec = archive.setup(api);
   const panel = panelOf();
   const mounted = spec.mount(panel);
-  store.publish({ archivedEntries: entries, rowFor: rowForOf() });
+  store.publish({ archivedEntries: entries, rowFor: rowForOf(), filterSessions });
   return { api, spec, panel, mounted, store, calls, matcher: mounted.matchers[0] };
 }
 
@@ -138,7 +139,7 @@ test("the view lists archived rows and separates the two empty states", () => {
   assert.equal(filtered.emptyText, "emptyFiltered");
   assert.equal(filtered.note, null);
 
-  harness.store.publish({ archivedEntries: [], rowFor: rowForOf() });
+  harness.store.publish({ archivedEntries: [], rowFor: rowForOf(), filterSessions });
   const empty = harness.matcher.view({ filter: "" }, harness.panel);
   assert.deepEqual(empty.rows, []);
   assert.equal(empty.emptyText, null);
@@ -147,7 +148,7 @@ test("the view lists archived rows and separates the two empty states", () => {
 
 test("a snapshot without a row builder renders nothing", () => {
   const harness = createHarness();
-  harness.store.publish({ archivedEntries: [entryOf()], rowFor: null });
+  harness.store.publish({ archivedEntries: [entryOf()], rowFor: null, filterSessions });
   const view = harness.matcher.view({ filter: "" }, harness.panel);
   assert.deepEqual(view.rows, []);
   assert.equal(view.note, null);

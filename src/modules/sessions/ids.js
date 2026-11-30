@@ -1,4 +1,4 @@
-/* Canonical form of a session id, shared by the row display and the search. */
+/* Canonical form of a session id, used by the row projection and the search. */
 
 /** Length of the short code the session row shows next to the time. */
 export const SHORT_ID_LENGTH = 8;

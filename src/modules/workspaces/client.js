@@ -68,6 +68,9 @@ export default defineModule("workspaces", (api) => {
         return {
           workspaceRows: data?.workspaceRows ?? [],
           rowFor: data?.rowFor ?? null,
+          // The scope list filters session entries, so it borrows the session
+          // module's id rule instead of importing that module.
+          filterSessions: data?.filterSessions ?? null,
         };
       }
 
@@ -166,9 +169,9 @@ export default defineModule("workspaces", (api) => {
         const { workspace } = parsed;
         const data = snapshot();
         const sessionRows =
-          data.rowFor === null
+          data.rowFor === null || data.filterSessions === null
             ? []
-            : filterEntries(workspace.sessions, parsed.filter).map(({ entry, positions }) =>
+            : data.filterSessions(workspace.sessions, parsed.filter).map(({ entry, positions }) =>
                 data.rowFor(entry, panel, { showWorkspace: false, positions }),
               );
         const rows = [

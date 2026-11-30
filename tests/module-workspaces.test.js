@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createSharedStores } from "../src/core/shared-store.js";
+import { filterSessions } from "../src/modules/sessions/search.js";
 import workspaces from "../src/modules/workspaces/client.js";
 
 const t = (key, params) =>
@@ -83,6 +84,7 @@ function createHarness() {
       entries,
       currentId: "s1",
       workspaceRows,
+      filterSessions,
       rowFor(entry, _panel, options) {
         return {
           key: `s:${entry.id}`,

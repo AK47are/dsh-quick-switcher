@@ -1,7 +1,7 @@
 /* Session and workspace projections shared by the sessions and workspaces modules. */
 
 import { cleanTitle, toMillis, lastPathSegment } from "../../core/lib/format.js";
-import { idKeyOf, shortIdOf } from "../../core/lib/ids.js";
+import { idKeyOf, shortIdOf } from "./ids.js";
 import { PENDING_ORDER_LEAST_RECENT, pendingOrderOf } from "../../core/lib/pending-order.js";
 import { retainedSessionId } from "../../core/panel/displayed-session.js";
 

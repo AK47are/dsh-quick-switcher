@@ -294,7 +294,7 @@ export function createHistoryView({ api, store, draftAtOpen }) {
     const newest = entries[0];
     const visible =
       draft !== "" && newest !== undefined && newest.text === draft ? entries.slice(1) : entries;
-    const matched = filterEntries(visible, state.filter, HISTORY_LIMIT);
+    const matched = filterEntries(visible, state.filter, { limit: HISTORY_LIMIT });
 
     const rows = [];
     if (draft !== "") {

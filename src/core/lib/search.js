@@ -1,7 +1,5 @@
 /* Whole-query fuzzy ranking shared by every matcher. */
 
-import { idKeyOf } from "./ids.js";
-
 export const RESULT_LIMIT = 50;
 
 /**
@@ -165,21 +163,20 @@ export function fuzzyMatch(text, query) {
  * highlight. Empty input keeps the matcher's own order; every matcher supplies its
  * base order before calling this function.
  *
- * `idKey` is an optional second secondary field with its own rule: any query
- * whose normalized form is not empty matches when it is a prefix of the key,
- * so a pasted session id, the first character of a short code, and everything
- * between all keep the rows whose key starts there. There is no length floor:
- * a query as short as one character still identifies those rows, because
- * dropping them would leave the list empty for a query that visibly belongs
- * to a session. The empty form is the one guard, since a query of only
- * hyphens would otherwise prefix-match every row. The hit stays secondary
- * (a title hit always leads), scores like a contiguous start alignment, and
- * carries no title highlight.
+ * `prefixField` is an optional extra secondary field whose hits must start at
+ * the key's head instead of following the fuzzy alignment. The caller supplies
+ * `keyOf(entry)` and an already-normalized `needle`; both are compacted again
+ * here, so case and whitespace never decide a hit. An empty needle matches
+ * nothing. The hit scores like a contiguous start alignment, keeps the same
+ * penalty and no highlight, and only decides whether the row appears when its
+ * title missed.
  *
- * `limit` defaults to the panel's shared result cap. History raises it because
- * one prompt row is a single line and the matcher caps its own collection first.
+ * `options.limit` defaults to the panel's shared result cap. History raises it
+ * because one prompt row is a single line and the matcher caps its own
+ * collection first.
  */
-export function filterEntries(entries, query, limit = RESULT_LIMIT) {
+export function filterEntries(entries, query, options = {}) {
+  const { limit = RESULT_LIMIT, prefixField = null } = options ?? {};
   const cap =
     Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : RESULT_LIMIT;
   const trimmed = String(query ?? "").trim();
@@ -190,15 +187,14 @@ export function filterEntries(entries, query, limit = RESULT_LIMIT) {
   }
 
   const needle = compact(trimmed).characters;
-  // The id's own normalization strips the `session-` prefix and the hyphens,
-  // so a pasted full id, a bare uuid, and the row's short code agree here.
-  const idText = idKeyOf(trimmed);
-  const idNeedle = [...idText];
   if (needle.length === 0) {
     return entries
       .slice(0, cap)
       .map((entry) => ({ entry, positions: null }));
   }
+
+  const prefixNeedle =
+    prefixField === null ? [] : compact(String(prefixField.needle ?? "")).characters;
 
   const matched = [];
   for (const entry of entries) {
@@ -214,24 +210,26 @@ export function filterEntries(entries, query, limit = RESULT_LIMIT) {
       });
       continue;
     }
-    // A pasted id is one contiguous run, so it gets a prefix rule rather than
-    // the fuzzy alignment. Head-only matching keeps the hit verifiable against
-    // the short code the row shows, and the non-empty guard keeps a query of
-    // only hyphens from matching every row. Id hits stay secondary, so a title
-    // hit always leads.
-    if (
-      idNeedle.length > 0 &&
-      typeof entry.idKey === "string" &&
-      entry.idKey.startsWith(idText)
-    ) {
-      const hit = matchCompact(compact(entry.idKey), idNeedle);
-      if (hit !== null) {
-        matched.push({
-          entry,
-          positions: new Set(),
-          score: hit.score - SECONDARY_PENALTY,
-        });
-        continue;
+    // A caller-supplied prefix field is one contiguous run, so it gets a head
+    // comparison rather than the fuzzy alignment. Both sides are compacted, so
+    // case and whitespace never decide a hit, and an empty needle is skipped
+    // so a query of only hyphens cannot match every row. Prefix hits stay
+    // secondary, so a title hit always leads.
+    if (prefixNeedle.length > 0) {
+      const key = prefixField.keyOf(entry);
+      if (typeof key === "string" && key !== "") {
+        const haystack = compact(key);
+        if (haystack.characters.join("").startsWith(prefixNeedle.join(""))) {
+          const hit = matchCompact(haystack, prefixNeedle);
+          if (hit !== null) {
+            matched.push({
+              entry,
+              positions: new Set(),
+              score: hit.score - SECONDARY_PENALTY,
+            });
+            continue;
+          }
+        }
       }
     }
     const secondary = matchCompact(compact(entry.metaLower ?? ""), needle);

@@ -1,6 +1,6 @@
 /* The default list: every query without a better matcher searches sessions. */
 
-import { filterEntries } from "../../core/lib/search.js";
+import { filterSessions } from "./search.js";
 
 /**
  * Build the default view from the shared session snapshot.
@@ -16,7 +16,7 @@ export function createSessionsView({ api, shared, rowFor }) {
     const data = shared.getSnapshot();
     const entries = data?.entries ?? [];
     const rowOf = data?.rowFor ?? rowFor;
-    const rows = filterEntries(entries, state.filter).map(({ entry, positions }) =>
+    const rows = filterSessions(entries, state.filter).map(({ entry, positions }) =>
       rowOf(entry, panel, { showWorkspace: true, positions }),
     );
     return {

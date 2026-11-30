@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { SHORT_ID_LENGTH, idKeyOf, shortIdOf } from "../src/core/lib/ids.js";
+import { SHORT_ID_LENGTH, idKeyOf, shortIdOf } from "../src/modules/sessions/ids.js";
 
 test("the key drops the session prefix, the hyphens, and the case", () => {
   assert.equal(idKeyOf("session-63CB1FD1-27b3-4b86"), "63cb1fd127b34b86");

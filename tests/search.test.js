@@ -83,7 +83,7 @@ test("the empty query is capped at the result limit", () => {
   assert.equal(filterEntries(many, "").length, RESULT_LIMIT);
 });
 
-function idEntry(id, title, idKey) {
+function prefixEntry(id, title, idKey) {
   return {
     id,
     title,
@@ -94,67 +94,61 @@ function idEntry(id, title, idKey) {
   };
 }
 
-const idEntries = [
-  idEntry("s1", "Release notes", "63cb1fd127b34b86"),
-  idEntry("s2", "Parser fix", "deadbeefcafe0000"),
+/** The caller side of the generic hook: which field, and its normalized query. */
+function idPrefix(needle) {
+  return { keyOf: (entry) => entry.idKey, needle };
+}
+
+const prefixEntries = [
+  prefixEntry("p1", "Release notes", "63cb1fd127b34b86"),
+  prefixEntry("p2", "Parser fix", "deadbeefcafe0000"),
 ];
 
-test("an id matches from its head at any query length", () => {
+test("a caller-supplied prefix field matches from its head at any length", () => {
   assert.deepEqual(
-    filterEntries(idEntries, "6").map((row) => row.entry.id),
-    ["s1"],
+    filterEntries(prefixEntries, "6", { prefixField: idPrefix("6") }).map(
+      (row) => row.entry.id,
+    ),
+    ["p1"],
   );
   assert.deepEqual(
-    filterEntries(idEntries, "63").map((row) => row.entry.id),
-    ["s1"],
+    filterEntries(prefixEntries, "63cb", { prefixField: idPrefix("63cb") }).map(
+      (row) => row.entry.id,
+    ),
+    ["p1"],
   );
   assert.deepEqual(
-    filterEntries(idEntries, "63cb").map((row) => row.entry.id),
-    ["s1"],
-  );
-  assert.deepEqual(filterEntries(idEntries, "1fd1"), []);
-});
-
-test("a one-letter query matches an id only from its head", () => {
-  const rows = [idEntry("s1", "Inbox", "deadbeefcafe")];
-  assert.deepEqual(
-    filterEntries(rows, "d").map((row) => row.entry.id),
-    ["s1"],
-  );
-  assert.deepEqual(filterEntries(rows, "a"), []);
-});
-
-test("a query that normalizes to an empty key matches no id", () => {
-  const rows = [idEntry("s1", "Inbox", "deadbeefcafe")];
-  assert.deepEqual(filterEntries(rows, "-"), []);
-  assert.deepEqual(filterEntries(rows, "session-"), []);
-});
-
-test("a pasted id matches with its session prefix and hyphens", () => {
-  const rows = filterEntries(idEntries, "session-63cb1fd1-27b3-4b86");
-  assert.deepEqual(
-    rows.map((row) => row.entry.id),
-    ["s1"],
-  );
-  assert.equal(rows[0].positions.size, 0);
-  assert.deepEqual(
-    filterEntries(idEntries, "63CB1FD1").map((row) => row.entry.id),
-    ["s1"],
+    filterEntries(prefixEntries, "1fd1", { prefixField: idPrefix("1fd1") }),
+    [],
   );
 });
 
-test("a title hit outranks an id hit", () => {
+test("a prefix field ignores case and whitespace on both sides", () => {
+  const rows = filterEntries(prefixEntries, "6 3CB", {
+    prefixField: idPrefix(" 63cb "),
+  });
+  assert.deepEqual(rows.map((row) => row.entry.id), ["p1"]);
+});
+
+test("a title hit outranks any prefix-field hit", () => {
   const rows = [
-    idEntry("by-id", "Inbox", "63cb1fd127b3"),
-    idEntry("by-title", "63cb notes", ""),
+    prefixEntry("by-id", "Inbox", "63cb1fd127b3"),
+    prefixEntry("by-title", "63cb notes", ""),
   ];
   assert.deepEqual(
-    filterEntries(rows, "63cb").map((row) => row.entry.id),
+    filterEntries(rows, "63cb", { prefixField: idPrefix("63cb") }).map(
+      (row) => row.entry.id,
+    ),
     ["by-title", "by-id"],
   );
 });
 
-test("the id rule does not apply to entries without an id key", () => {
-  assert.deepEqual(filterEntries(entries, "63cb"), []);
+test("an empty prefix needle matches nothing", () => {
+  const rows = [prefixEntry("p1", "Inbox", "63cb1fd127b3")];
+  assert.deepEqual(filterEntries(rows, "-", { prefixField: idPrefix("") }), []);
+});
+
+test("a prefix field is ignored when the caller does not supply one", () => {
+  assert.deepEqual(filterEntries(prefixEntries, "63cb"), []);
 });
 

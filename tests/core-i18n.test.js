@@ -7,8 +7,8 @@ function localeOf(active) {
 }
 
 const core = {
-  zh: { title: "标题", hintClose: "关闭", count: "{count} 条" },
-  en: { title: "Title", hintClose: "Close", count: "{count} items" },
+  zh: { title: "标题", hintClose: "关闭", count: "{count} 条", modes: "输入 {modes}" },
+  en: { title: "Title", hintClose: "Close", count: "{count} items", modes: "type {modes}" },
 };
 
 test("the module dictionary wins over the core dictionary", () => {
@@ -40,6 +40,14 @@ test("parameters are interpolated and unknown placeholders stay visible", () => 
     translator.t(null, "count", { count: 1, extra: 2 }),
     "1 items",
   );
+});
+
+test("an array parameter is joined with the active language's list separator", () => {
+  const zh = createTranslator({ locale: localeOf("zh-CN"), dictionaries: core });
+  const en = createTranslator({ locale: localeOf("en"), dictionaries: core });
+  assert.equal(zh.t(null, "modes", { modes: ["+", "=", ">"] }), "输入 +、=、>");
+  assert.equal(en.t(null, "modes", { modes: ["+", "=", ">"] }), "type +, =, >");
+  assert.equal(en.t(null, "modes", { modes: ["?"] }), "type ?");
 });
 
 test("a missing key returns the key itself", () => {

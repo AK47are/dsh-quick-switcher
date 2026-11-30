@@ -1,6 +1,7 @@
 /* Panel shell: input, selection, keyboard, and the mounted module surfaces. */
 
 import React from "react";
+import { modeSeedsOf } from "../lib/mode-seeds.js";
 import { createPointerGate, getPointerBaseline } from "./pointer.js";
 import { digitRowIndex } from "./digit-jump.js";
 import { INPUT_MIN_HEIGHT, inputBoxMetrics, normalizeQueryInput } from "./input.js";
@@ -192,7 +193,13 @@ export function SwitcherShell({
   if (resolved.matcherId === null) {
     const enabledModules = registry.modules().filter((module) => module.isEnabled !== false);
     if (enabledModules.length === 0) emptyText = t("panelAllModulesOff");
-    else if (query === "") emptyText = t("panelNoDefaultList");
+    else if (query === "") {
+      const modes = modeSeedsOf(enabledModules);
+      emptyText =
+        modes.length === 0
+          ? t("panelNoDefaultListNoModes")
+          : t("panelNoDefaultList", { modes });
+    }
   }
   const contentShown = view.content !== null;
   const locked = view.inputLocked === true;

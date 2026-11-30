@@ -36,11 +36,26 @@ export function createTranslator({ locale, dictionaries = {} } = {}) {
     return undefined;
   }
 
-  function interpolate(text, params) {
+  /**
+   * Join a list parameter with the separator the active language uses.
+   *
+   * Only the two shipped languages matter: Chinese takes the enumeration comma
+   * and everything else takes a plain comma, so a view can pass an array of
+   * mode seeds without knowing which language is on screen.
+   */
+  function listSeparator(active) {
+    return String(active).split("-")[0].toLocaleLowerCase() === "zh" ? "、" : ", ";
+  }
+
+  function interpolate(text, params, active) {
     if (params === undefined || params === null) return text;
-    return text.replace(/\{(\w+)\}/gu, (match, name) =>
-      Object.hasOwn(params, name) ? String(params[name]) : match,
-    );
+    return text.replace(/\{(\w+)\}/gu, (match, name) => {
+      if (!Object.hasOwn(params, name)) return match;
+      const value = params[name];
+      return Array.isArray(value)
+        ? value.map((item) => String(item)).join(listSeparator(active))
+        : String(value);
+    });
   }
 
   /**
@@ -54,7 +69,7 @@ export function createTranslator({ locale, dictionaries = {} } = {}) {
     let text = moduleId === null ? undefined : lookup(modules.get(moduleId), active, key);
     if (text === undefined) text = lookup(dictionaries, active, key);
     if (text === undefined) return key;
-    return interpolate(text, params);
+    return interpolate(text, params, active);
   }
 
   function add(moduleId, table) {

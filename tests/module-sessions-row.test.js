@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { rowTimeLabel } from "../src/core/lib/format.js";
+import { rowTimeLabel } from "../src/modules/sessions/row.js";
 
 const t = (key, vars) => (vars === undefined ? key : `${key}:${vars.count}`);
 

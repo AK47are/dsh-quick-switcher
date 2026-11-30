@@ -42,38 +42,3 @@ export function relativeTime(millis, t, now) {
     day: "numeric",
   });
 }
-
-/**
- * Format one usage object for the side-question status row.
- *
- * Providers disagree about which counters they report, so each field is summed
- * with a zero fallback. An empty object renders nothing at all: the row must
- * not claim "0 0" for a provider that simply omits usage.
- */
-export function formatUsage(usage, t) {
-  if (usage === null || typeof usage !== "object") return "";
-  const input =
-    Number(usage.inputTokens ?? 0) +
-    Number(usage.cacheReadTokens ?? 0) +
-    Number(usage.cacheWriteTokens ?? 0);
-  const output = Number(usage.outputTokens ?? 0);
-  if (!Number.isFinite(input) || !Number.isFinite(output)) return "";
-  if (input === 0 && output === 0) return "";
-  return `${t("usageInput")} ${input} · ${t("usageOutput")} ${output}`;
-}
-
-/**
- * Relative time, or the sidebar's compact pending label while waiting.
- *
- * Every group but the pending one sorts by `recentAt` (last time the session
- * was shown, falling back to `updatedAt`), so its visible time explains the
- * order above it. The pending group sorts by what the user has already opened
- * instead, and its rows show the status label in the time slot, so the text
- * there names the reason the row waits rather than a recency that does not
- * order the group.
- */
-export function rowTimeLabel(entry, t, now) {
-  if (entry.status.compactKey !== null) return t(entry.status.compactKey);
-  const recentAt = entry.recentAt > 0 ? entry.recentAt : entry.updatedAt;
-  return recentAt ? relativeTime(recentAt, t, now) : "";
-}

@@ -2,7 +2,6 @@
 
 import React from "react";
 import * as primitives from "@deepseek-ai/dsh-client-ui-primitives";
-import { formatUsage } from "../../core/lib/format.js";
 import {
   canCopy,
   canFork,
@@ -21,6 +20,25 @@ const THINK_ICON = h(primitives.IconThinkOutlineRegular, { size: 14 });
 /** Stable no-op used while the mount surface is missing a subscription. */
 function noopSubscribe() {
   return () => {};
+}
+
+/**
+ * Format one usage object for the detail status row.
+ *
+ * Providers disagree about which counters they report, so each field is summed
+ * with a zero fallback. An empty object renders nothing at all: the row must
+ * not claim "0 0" for a provider that simply omits usage.
+ */
+function formatUsage(usage, t) {
+  if (usage === null || typeof usage !== "object") return "";
+  const input =
+    Number(usage.inputTokens ?? 0) +
+    Number(usage.cacheReadTokens ?? 0) +
+    Number(usage.cacheWriteTokens ?? 0);
+  const output = Number(usage.outputTokens ?? 0);
+  if (!Number.isFinite(input) || !Number.isFinite(output)) return "";
+  if (input === 0 && output === 0) return "";
+  return `${t("usageInput")} ${input} · ${t("usageOutput")} ${output}`;
 }
 
 /**

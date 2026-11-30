@@ -2,7 +2,7 @@
 
 import { cleanTitle, toMillis, lastPathSegment } from "../../core/lib/format.js";
 import { idKeyOf, shortIdOf } from "./ids.js";
-import { PENDING_ORDER_LEAST_RECENT, pendingOrderOf } from "../../core/lib/pending-order.js";
+import { PENDING_ORDER_LEAST_RECENT, pendingOrderOf } from "./pending-order.js";
 import { retainedSessionId } from "../../core/panel/displayed-session.js";
 
 /**

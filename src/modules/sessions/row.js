@@ -1,7 +1,23 @@
 /* Uniform session row shared by the default list and the workspace scope. */
 
-import { rowTimeLabel } from "../../core/lib/format.js";
+import { relativeTime } from "../../core/lib/format.js";
 import { describeStatus } from "./projection.js";
+
+/**
+ * Relative time, or the sidebar's compact pending label while waiting.
+ *
+ * Every group but the pending one sorts by `recentAt` (last time the session
+ * was shown, falling back to `updatedAt`), so its visible time explains the
+ * order above it. The pending group sorts by what the user has already opened
+ * instead, and its rows show the status label in the time slot, so the text
+ * there names the reason the row waits rather than a recency that does not
+ * order the group.
+ */
+export function rowTimeLabel(entry, t, now) {
+  if (entry.status.compactKey !== null) return t(entry.status.compactKey);
+  const recentAt = entry.recentAt > 0 ? entry.recentAt : entry.updatedAt;
+  return recentAt ? relativeTime(recentAt, t, now) : "";
+}
 
 /**
  * Build the row a panel renders for one session entry.

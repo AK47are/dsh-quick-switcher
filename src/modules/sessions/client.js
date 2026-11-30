@@ -4,7 +4,7 @@ import { defineModule, prefixMatcher } from "../../core/module.js";
 import {
   PENDING_ORDER_LEAST_RECENT,
   PENDING_ORDER_MOST_RECENT,
-} from "../../core/lib/pending-order.js";
+} from "./pending-order.js";
 import { createAccessStore } from "./access.js";
 import { locale } from "./locale.js";
 import { createSessionsPresenter } from "./presenter.js";

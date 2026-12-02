@@ -327,9 +327,10 @@ export function suffixMatcher(suffix, options) {
  * @property {string|number} key
  * @property {string} title
  * @property {Set<number>|null} [positions]
- * @property {Array<{ text: string, className?: string }>} [meta]
+ * @property {Array<{ text: string, className?: string, positions?: Set<number>|null }>} [meta]
  * @property {string} [className]
  * @property {string} [titleClassName]
+ * @property {string} [mainClassName] extra class on the block holding title and meta, for a one-line row
  * @property {string} [icon]
  * @property {string[]} [keys] keycaps shown at the row's trailing edge
  * @property {string|null} [badge]

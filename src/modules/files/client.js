@@ -3,7 +3,7 @@
 import { defineModule, prefixMatcher } from "../../core/module.js";
 import { fuzzyMatch } from "../../core/lib/search.js";
 import { locale } from "./locale.js";
-import { fileAddress, splitFilePath } from "./path.js";
+import { fileAddress, normalizeLocation, splitFilePath, splitQuery } from "./path.js";
 import { focusSidebarPane } from "./rightbar.js";
 
 /** A panel search runs on every keystroke; the Host index only needs the settled text. */
@@ -12,8 +12,8 @@ const DEBOUNCE_MS = 120;
 /** Results are cheap to rebuild but the map would otherwise grow with every keystroke. */
 const CACHE_LIMIT = 60;
 
-function cacheKey(sessionId, filter) {
-  return `${sessionId}\u0000${filter}`;
+function cacheKey(sessionId, query) {
+  return `${sessionId}\u0000${query}`;
 }
 
 function trimCache(cache) {
@@ -22,6 +22,53 @@ function trimCache(cache) {
     if (oldest === undefined) return;
     cache.delete(oldest);
   }
+}
+
+/**
+ * The text handed to the Host.
+ *
+ * The Host matches literally, so one stray space at either end would ask for a
+ * path no file has. Every other list in the panel ignores whitespace, so the
+ * ends are trimmed here rather than letting one keystroke empty this list.
+ */
+function queryOf(state) {
+  return String(state?.filter ?? "").trim();
+}
+
+/**
+ * Mark the characters that explain why a row matched.
+ *
+ * The Host admits a row when the fragment hits the file name or any part of the
+ * relative path, so the name gets the first try and the visible location the
+ * second. A fragment spanning both, such as "srcapp" for "src/app.js", only
+ * matches once the two read as one path again, so that case marks both fields.
+ * The location arrives empty when the row does not display it, which keeps
+ * marks off text the user cannot see.
+ */
+function markRow(location, name, fragment) {
+  if (fragment === "") return { title: null, location: null };
+  const nameHit = fuzzyMatch(name, fragment);
+  if (nameHit !== null) {
+    return { title: new Set(nameHit.positions), location: null };
+  }
+  if (location === "") return { title: null, location: null };
+  const locationHit = fuzzyMatch(location, fragment);
+  if (locationHit !== null) {
+    return { title: null, location: new Set(locationHit.positions) };
+  }
+  const combined = `${location}/${name}`;
+  const combinedHit = fuzzyMatch(combined, fragment);
+  if (combinedHit === null) return { title: null, location: null };
+  const title = new Set();
+  const marks = new Set();
+  for (const position of combinedHit.positions) {
+    if (position < location.length) marks.add(position);
+    else if (position > location.length) title.add(position - location.length - 1);
+  }
+  return {
+    title: title.size === 0 ? null : title,
+    location: marks.size === 0 ? null : marks,
+  };
 }
 
 export default defineModule("files", (api) => {
@@ -99,7 +146,8 @@ export default defineModule("files", (api) => {
        */
       function ensure(state) {
         if (state.sessionId === null) return;
-        const key = cacheKey(state.sessionId, state.filter);
+        const query = queryOf(state);
+        const key = cacheKey(state.sessionId, query);
         if (cache.has(key)) return;
         if (pending !== null && pending.key === key) return;
         cancelPending();
@@ -112,7 +160,7 @@ export default defineModule("files", (api) => {
         const timer = setTimeout(() => {
           if (controller.signal.aborted) return;
           Promise.resolve()
-            .then(() => search(state.sessionId, state.filter, controller.signal))
+            .then(() => search(state.sessionId, query, controller.signal))
             .then((result) => {
               if (controller.signal.aborted) return;
               settle(
@@ -145,36 +193,39 @@ export default defineModule("files", (api) => {
       }
 
       /**
-       * Project one candidate to a row.
+       * Project one file candidate to a row.
        *
-       * Directory rows only append a slash to the query, so they share Enter
-       * and Shift+Enter. File rows open the preview: Enter leaves the caret
-       * where the panel found it, Shift+Enter moves it into the preview.
-       * Highlight positions index the raw name, and the title may carry a
-       * trailing slash, so the highlight stays valid for both kinds.
+       * The list is a file finder, not a directory browser: the Host returns
+       * directories too and they are dropped before a row exists, so Enter,
+       * Shift+Enter and the digit jump all mean "open this file". The location
+       * trails the name on the same line and is left out when the query already
+       * names that directory, which is every directory listing. Enter leaves
+       * the caret where the panel found it, Shift+Enter moves it into the
+       * preview.
        */
-      function fileRow(candidate, filter, sessionId) {
-        const path = String(candidate.path ?? "");
+      function fileRow(candidate, query, sessionId) {
+        const path = String(candidate?.path ?? "");
         const { directory, name } = splitFilePath(path);
-        const isDirectory = candidate.kind === "directory";
-        const matched =
-          filter.includes("/") || filter.trim() === "" ? null : fuzzyMatch(name, filter);
+        const { directory: queryDirectory, fragment } = splitQuery(query);
+        const location = normalizeLocation(directory);
+        const isLocationShown =
+          location !== "" && location !== normalizeLocation(queryDirectory);
+        const marks = markRow(isLocationShown ? location : "", name, fragment);
         const row = {
-          key: `${isDirectory ? "d" : "f"}:${path}`,
-          title: isDirectory ? `${name}/` : name,
-          positions: matched === null ? null : new Set(matched.positions),
-          meta: [
-            {
-              text: directory === "" ? "./" : directory,
-              className: "dqs-file-directory",
-            },
-          ],
-          className: isDirectory ? "dqs-file-row dqs-file-dir" : "dqs-file-row",
+          key: `file:${path}`,
+          title: name,
+          positions: marks.title,
+          mainClassName: "dqs-file-main",
+          className: "dqs-file-row",
         };
-        if (isDirectory) {
-          row.run = () => panel.setQuery(`@${path}/`);
-          row.shiftRun = row.run;
-          return row;
+        if (isLocationShown) {
+          row.meta = [
+            {
+              text: location,
+              className: "dqs-file-location",
+              positions: marks.location,
+            },
+          ];
         }
         row.run = () => {
           if (!openCandidate(sessionId, path)) return;
@@ -191,10 +242,14 @@ export default defineModule("files", (api) => {
       }
 
       function view(state) {
-        const key = state.sessionId === null ? null : cacheKey(state.sessionId, state.filter);
+        const query = queryOf(state);
+        const key = state.sessionId === null ? null : cacheKey(state.sessionId, query);
         const entry = key === null ? undefined : cache.get(key);
-        const items = entry?.status === "ready" ? entry.items : [];
-        const rows = items.map((candidate) => fileRow(candidate, state.filter, state.sessionId));
+        const items =
+          entry?.status === "ready" && Array.isArray(entry.items) ? entry.items : [];
+        const rows = items
+          .filter((candidate) => candidate?.kind === "file")
+          .map((candidate) => fileRow(candidate, query, state.sessionId));
 
         let emptyText = null;
         if (state.sessionId === null) emptyText = api.t("filesNoSession");
@@ -203,7 +258,14 @@ export default defineModule("files", (api) => {
           emptyText = entry.reason
             ? api.t("filesFailedWithReason", { reason: entry.reason })
             : api.t("filesFailed");
-        } else if (rows.length === 0) emptyText = api.t("filesEmpty");
+        } else if (rows.length === 0) {
+          // A listing ranks directories before files, so the twenty results can
+          // hold nothing but folders while the files sit one level down. Saying
+          // "no matching files" there would be a lie, and "the folder holds no
+          // files" would be a guess.
+          emptyText =
+            items.length === 0 ? api.t("filesEmpty") : api.t("filesOnlyDirectories");
+        }
 
         return {
           placeholder: api.t("placeholderFiles"),

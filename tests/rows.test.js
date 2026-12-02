@@ -135,3 +135,28 @@ test("row ten has no jump capsule or aria shortcut", () => {
   assert.equal(findByClass(tree, "dqs-jump"), null);
   assert.equal(tree.props["aria-keyshortcuts"], undefined);
 });
+
+test("a matcher can put the title and its metadata on one line", () => {
+  const tree = render({
+    key: "file:src/app.js",
+    title: "app.js",
+    mainClassName: "dqs-file-main",
+    meta: [{ text: "src", className: "dqs-file-location" }],
+  });
+  const main = findByClass(tree, "dqs-file-main");
+  assert.equal(main.props.className, "dqs-row-main dqs-file-main");
+});
+
+test("a metadata item can carry its own match marks", () => {
+  const tree = render({
+    key: "file:src/app.js",
+    title: "app.js",
+    mainClassName: "dqs-file-main",
+    meta: [{ text: "src", className: "dqs-file-location", positions: new Set([1, 2]) }],
+  });
+  const location = findByClass(tree, "dqs-file-location");
+  assert.deepEqual(textsOf(location), ["s", "rc"]);
+  const mark = findByClass(location, "dqs-mark");
+  assert.equal(mark.type, "mark");
+  assert.deepEqual(textsOf(mark), ["rc"]);
+});

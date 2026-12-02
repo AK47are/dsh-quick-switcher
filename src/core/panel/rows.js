@@ -137,6 +137,15 @@ export function RowView({ row, selected, index, onPointerMove, onActivate, regis
     .filter(Boolean)
     .join(" ");
   const titleClassName = ["dqs-title", row.titleClassName ?? ""].filter(Boolean).join(" ");
+  // The main block stacks a title over its metadata by default; a matcher whose
+  // title and metadata belong on one line flips it with `mainClassName`.
+  const mainClassName = [
+    "dqs-row-main",
+    row.icon ? "dqs-create-main" : "",
+    row.mainClassName ?? "",
+  ]
+    .filter(Boolean)
+    .join(" ");
   const meta = row.meta ?? [];
   return h(
     "div",
@@ -153,7 +162,7 @@ export function RowView({ row, selected, index, onPointerMove, onActivate, regis
     },
     h(
       "div",
-      { className: row.icon ? "dqs-row-main dqs-create-main" : "dqs-row-main" },
+      { className: mainClassName },
       row.icon
         ? h("span", { className: "dqs-chip dqs-create-icon", "aria-hidden": "true" }, row.icon)
         : null,
@@ -164,7 +173,11 @@ export function RowView({ row, selected, index, onPointerMove, onActivate, regis
             "div",
             { className: "dqs-meta" },
             meta.map((item, metaIndex) =>
-              h("span", { key: metaIndex, className: item.className }, item.text),
+              h(
+                "span",
+                { key: metaIndex, className: item.className },
+                highlightTitle(item.text, item.positions),
+              ),
             ),
           ),
     ),

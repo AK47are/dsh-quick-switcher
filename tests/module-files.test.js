@@ -54,9 +54,34 @@ function createHarness({ references, sidebarRight } = {}) {
   return { api, spec, panel, mounted, matcher };
 }
 
+/** A Host stand-in that records every query it is asked and answers one list. */
+function referencesReturning(value) {
+  return {
+    calls: [],
+    async list(sessionId, filter) {
+      this.calls.push([sessionId, filter]);
+      return { ok: true, value };
+    },
+  };
+}
+
+function harnessWith(value, sidebarRight) {
+  const references = referencesReturning(value);
+  return { ...createHarness({ references, sidebarRight }), references };
+}
+
+/** Settle one query against the harness's fixed Host result. */
+async function settled(harness, query) {
+  const state = harness.matcher.match(query, harness.panel);
+  harness.matcher.view(state, harness.panel).load();
+  await new Promise((resolve) => setTimeout(resolve, 180));
+  return { state, view: harness.matcher.view(state, harness.panel) };
+}
+
 function candidates() {
   return [
     { path: "src", kind: "directory" },
+    { path: "README.md", kind: "file" },
     { path: "src/app.js", kind: "file" },
   ];
 }
@@ -71,78 +96,106 @@ test("only the at prefix claims the query and no session explains itself", () =>
   assert.equal(view.emptyText, "filesNoSession");
 });
 
-test("a settled search renders files and directories with their meta", async () => {
-  const references = {
-    calls: [],
-    async list(sessionId, query, signal) {
-      this.calls.push([sessionId, query]);
-      assert.ok(signal instanceof AbortSignal);
-      return { ok: true, value: candidates() };
-    },
-  };
-  const harness = createHarness({ references });
+test("a settled search lists files only and puts the location on the same row", async () => {
+  const harness = harnessWith(candidates());
   const state = harness.matcher.match("@", harness.panel);
   const loading = harness.matcher.view(state, harness.panel);
   assert.equal(loading.emptyText, "filesLoading");
   loading.load();
   await new Promise((resolve) => setTimeout(resolve, 180));
   assert.equal(harness.panel.notifications, 1);
+
   const view = harness.matcher.view(state, harness.panel);
   assert.equal(view.rows.length, 2);
-  assert.equal(view.rows[0].key, "d:src");
-  assert.equal(view.rows[0].title, "src/");
-  assert.equal(view.rows[0].meta[0].text, "./");
-  assert.equal(view.rows[1].key, "f:src/app.js");
+  assert.equal(view.rows[0].key, "file:README.md");
+  assert.equal(view.rows[0].title, "README.md");
+  assert.equal(view.rows[0].meta, undefined);
+  assert.equal(view.rows[0].positions, null);
+  assert.equal(view.rows[0].mainClassName, "dqs-file-main");
+  assert.equal(view.rows[0].className, "dqs-file-row");
+  assert.equal(view.rows[1].key, "file:src/app.js");
   assert.equal(view.rows[1].title, "app.js");
+  assert.equal(view.rows[1].meta.length, 1);
   assert.equal(view.rows[1].meta[0].text, "src");
+  assert.equal(view.rows[1].meta[0].className, "dqs-file-location");
   assert.equal(view.count, "countFiles:2");
   assert.equal(view.emptyText, null);
-  assert.deepEqual(references.calls, [["s1", ""]]);
 });
 
-test("a directory row continues the query and a file row opens the preview", async () => {
+test("a query's surrounding space is trimmed before the Host is asked", async () => {
+  const harness = harnessWith([{ path: "src/app.js", kind: "file" }]);
+  const { view } = await settled(harness, "@  app  ");
+  assert.deepEqual(harness.references.calls, [["s1", "app"]]);
+  assert.equal(view.rows.length, 1);
+  assert.deepEqual([...view.rows[0].positions], [0, 1, 2]);
+});
+
+test("the location is left out when the query already names its directory", async () => {
+  const listing = await settled(
+    harnessWith([{ path: "src/app.js", kind: "file" }]),
+    "@src/",
+  );
+  assert.equal(listing.view.rows[0].meta, undefined);
+  assert.equal(listing.view.rows[0].positions, null);
+
+  const fragment = await settled(
+    harnessWith([{ path: "src/module.js", kind: "file" }]),
+    "@src/mod",
+  );
+  assert.equal(fragment.view.rows[0].meta, undefined);
+  assert.deepEqual([...fragment.view.rows[0].positions], [0, 1, 2]);
+});
+
+test("a match found only in the path marks the location", async () => {
+  const { view } = await settled(harnessWith([{ path: "src/app.js", kind: "file" }]), "@rc");
+  assert.equal(view.rows[0].positions, null);
+  assert.deepEqual([...view.rows[0].meta[0].positions], [1, 2]);
+});
+
+test("a fragment spanning the directory and the name marks both fields", async () => {
+  const { view } = await settled(harnessWith([{ path: "src/app.js", kind: "file" }]), "@srcapp");
+  assert.deepEqual([...view.rows[0].positions], [0, 1, 2]);
+  assert.deepEqual([...view.rows[0].meta[0].positions], [0, 1, 2]);
+});
+
+test("a file row opens the preview, and Shift+Enter hands over the focus", async () => {
   const opened = [];
-  const references = { async list() {} };
-  const harness = createHarness({
-    references,
-    sidebarRight: { openResource: (address) => opened.push(address) },
+  const harness = harnessWith([{ path: "src/app.js", kind: "file" }], {
+    openResource: (address) => opened.push(address),
   });
-  references.list = async () => ({ ok: true, value: candidates() });
-  const state = harness.matcher.match("@", harness.panel);
-  harness.matcher.view(state, harness.panel).load();
-  await new Promise((resolve) => setTimeout(resolve, 180));
-  const view = harness.matcher.view(state, harness.panel);
+  const { view } = await settled(harness, "@app");
 
   view.rows[0].run();
-  assert.equal(harness.panel.query.query, "@src/");
-
-  view.rows[1].run();
   assert.equal(opened.length, 1);
   assert.match(opened[0], /^dsh-resource:\/\/file\/session\/s1\/src\/app\.js$/u);
   assert.equal(harness.panel.closed, true);
 
-  view.rows[1].shiftRun();
+  view.rows[0].shiftRun();
   assert.equal(opened.length, 2);
   assert.deepEqual(harness.panel.closed, { restoreFocus: false });
 });
 
 test("an open failure keeps the overlay and reports the file error", async () => {
-  const harness = createHarness({
-    references: { async list() {} },
-  });
-  harness.api.get = (name) => {
-    if (name === "remote.fileReferences") {
-      return { list: async () => ({ ok: true, value: candidates() }) };
-    }
-    return undefined;
-  };
-  const state = harness.matcher.match("@", harness.panel);
-  harness.matcher.view(state, harness.panel).load();
-  await new Promise((resolve) => setTimeout(resolve, 180));
-  const view = harness.matcher.view(state, harness.panel);
-  view.rows[1].run();
+  const harness = harnessWith([{ path: "src/app.js", kind: "file" }]);
+  const { view } = await settled(harness, "@app");
+  view.rows[0].run();
   assert.equal(harness.panel.error, "fileOpenFailed");
   assert.equal(harness.panel.closed, undefined);
+});
+
+test("a listing that holds only directories says so instead of claiming no match", async () => {
+  const folders = await settled(
+    harnessWith([
+      { path: "src", kind: "directory" },
+      { path: "tests", kind: "directory" },
+    ]),
+    "@",
+  );
+  assert.deepEqual(folders.view.rows, []);
+  assert.equal(folders.view.emptyText, "filesOnlyDirectories");
+
+  const nothing = await settled(harnessWith([]), "@zzz");
+  assert.equal(nothing.view.emptyText, "filesEmpty");
 });
 
 test("a Host failure is shown with its reason", async () => {
@@ -181,4 +234,3 @@ test("closing the panel aborts the pending search", () => {
   harness.mounted.dispose();
   assert.equal(harness.panel.notifications, 0);
 });
-

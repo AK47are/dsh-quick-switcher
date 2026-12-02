@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { fileAddress, splitFilePath } from "../src/modules/files/path.js";
+import {
+  fileAddress,
+  normalizeLocation,
+  splitFilePath,
+  splitQuery,
+} from "../src/modules/files/path.js";
 
 test("splitFilePath returns the parent directory and the raw name", () => {
   assert.deepEqual(splitFilePath("src/components/App.tsx"), {
@@ -17,6 +22,23 @@ test("splitFilePath normalizes backslashes and drops trailing separators", () =>
     directory: "src",
     name: "nested",
   });
+});
+
+test("splitQuery keeps the trailing separator that asks for a listing", () => {
+  assert.deepEqual(splitQuery("src"), { directory: "", fragment: "src" });
+  assert.deepEqual(splitQuery("src/"), { directory: "src", fragment: "" });
+  assert.deepEqual(splitQuery("src/mod"), { directory: "src", fragment: "mod" });
+  assert.deepEqual(splitQuery("./src/mod"), { directory: "./src", fragment: "mod" });
+  assert.deepEqual(splitQuery("src\\mod"), { directory: "src", fragment: "mod" });
+  assert.deepEqual(splitQuery(""), { directory: "", fragment: "" });
+});
+
+test("normalizeLocation makes every spelling of one directory compare equal", () => {
+  assert.equal(normalizeLocation("./src"), "src");
+  assert.equal(normalizeLocation("src/"), "src");
+  assert.equal(normalizeLocation("src\\nested"), "src/nested");
+  assert.equal(normalizeLocation("./"), "");
+  assert.equal(normalizeLocation(""), "");
 });
 
 test("fileAddress encodes the session and each path segment", () => {

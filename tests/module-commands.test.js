@@ -4,6 +4,7 @@ import { createSharedStores } from "../src/core/shared-store.js";
 import commands from "../src/modules/commands/client.js";
 import {
   buildCommandEntries,
+  COMMAND_TRIGGERS,
   commandContext,
   createCommandStore,
   resolveCommand,
@@ -72,6 +73,12 @@ function panelOf(overrides = {}) {
     ...overrides,
   };
 }
+
+test("the command trigger set adds only the mark a Chinese IME types", () => {
+  assert.deepEqual(COMMAND_TRIGGERS, [">", "》"]);
+  // Fullwidth alphanumeric mode is out of scope, so its `＞` never claims the mode.
+  assert.equal(COMMAND_TRIGGERS.includes("＞"), false);
+});
 
 test("recent commands lead, the rest is alphabetical and missing ids are skipped", () => {
   const entries = buildCommandEntries(
@@ -267,6 +274,8 @@ test("the command view filters, runs a handled command and records it", async ()
     const mounted = spec.mount(panel);
     const matcher = mounted.matchers[0];
     assert.equal(matcher.match("x"), null);
+    assert.equal(matcher.match("》alpha").filter, "alpha");
+    assert.equal(matcher.match("＞"), null);
     const state = matcher.match(">");
     const view = matcher.view(state, panel);
     assert.equal(view.rows.length, 2);

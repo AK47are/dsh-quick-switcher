@@ -3,7 +3,7 @@
 import { defineModule, prefixMatcher } from "../../core/module.js";
 import { HistoryBridge } from "./bridge.js";
 import { locale } from "./locale.js";
-import { createHistoryStore, createHistoryView } from "./logic.js";
+import { HISTORY_TRIGGERS, createHistoryStore, createHistoryView } from "./logic.js";
 
 export default defineModule("history", (api) => {
   const store = createHistoryStore();
@@ -46,7 +46,7 @@ export default defineModule("history", (api) => {
       const view = createHistoryView({ api, store, draftAtOpen });
       const unsubscribe = store.subscribe(() => panel.notify());
       return {
-        matchers: [prefixMatcher("!", { id: "history", priority: 10, view })],
+        matchers: [prefixMatcher(HISTORY_TRIGGERS, { id: "history", priority: 10, view })],
         dispose: unsubscribe,
       };
     },

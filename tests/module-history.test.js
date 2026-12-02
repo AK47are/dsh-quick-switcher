@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   HISTORY_LIMIT,
+  HISTORY_TRIGGERS,
   collectPrompts,
   createHistoryStore,
   createHistoryView,
@@ -45,6 +46,10 @@ function answerNode(questions, answers, time = 3000) {
     data: { questions, answers, time },
   };
 }
+
+test("the history trigger set adds the fullwidth exclamation mark", () => {
+  assert.deepEqual(HISTORY_TRIGGERS, ["!", "！"]);
+});
 
 test("the chat window projects prompts and recorded answers in order", () => {
   const nodes = nodesOf([

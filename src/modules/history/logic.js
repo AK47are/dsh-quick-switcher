@@ -9,6 +9,15 @@ export const HISTORY_LIMIT = 200;
 /** Characters of one entry used for the list and matching. */
 export const HISTORY_PREVIEW_LIMIT = 240;
 
+/**
+ * Leading marks that open the input history.
+ *
+ * A Chinese IME in punctuation mode emits the fullwidth `！` from the same key
+ * that types `!`, so both spellings claim the mode. The typed glyph stays in
+ * the input; the filter is the text after it.
+ */
+export const HISTORY_TRIGGERS = Object.freeze(["!", "！"]);
+
 /** Phases in which the conversation input owns the draft and refuses edits. */
 export function isInputFrozen(phase) {
   return phase === "adjudicating" || phase === "submitting" || phase === "sending";

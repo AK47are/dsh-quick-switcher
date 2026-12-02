@@ -13,14 +13,14 @@ Each mode is a list behind the same input box, and a trigger character at the st
 | none | Sessions | unarchived top-level sessions by title, workspace, path or session ID |
 | `+` | Workspaces | workspaces by title or path, with the visible session count |
 | `=` | Workspace path | subdirectories of a directory; Enter opens an existing workspace, or registers the directory and opens a new session |
-| `>` | Commands | every editable DSH application command, most recent first |
-| `!` | History | prompts you sent and answers you gave to question cards |
+| `>`, `》` | Commands | every editable DSH application command, most recent first |
+| `!`, `！` | History | prompts you sent and answers you gave to question cards |
 | `#` | Main panels | Plugins, Automation tasks and any other full-page panel |
 | `@` | Files | files under the current session working directory |
 | `?`, `？`, `﹖`, `︖` | Side question | side-question records; the text after the mark is the question |
 | `~`, `～` | Archive | archived top-level sessions; Enter unarchives and opens, Shift+Enter only unarchives |
 
-The side-question trigger also works at the end of the input, so `what changed?` asks a question while `@file?` still filters files. The other triggers only count at the very start; the archive trigger also accepts the fullwidth `～`.
+The side-question trigger also works at the end of the input, so `what changed?` asks a question while `@file?` still filters files. The other triggers only count at the very start; the command trigger also accepts the Chinese-punctuation `》`, the history trigger the fullwidth `！`, and the archive trigger the fullwidth `～`.
 
 Shift+Enter on a workspace row enters the `=` mode with that workspace's parent directory; the path stays editable, Tab enters a subdirectory, and Enter registers it and opens a new session.
 

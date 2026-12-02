@@ -1,6 +1,17 @@
 /* Command projection, resolution and the live catalog store. */
 
 /**
+ * Leading marks that open the command list.
+ *
+ * A Chinese IME in punctuation mode emits `》` from the same key that types
+ * `>`, so requiring the halfwidth mark would force a punctuation switch before
+ * every command search. The fullwidth `＞` is deliberately absent: it only
+ * appears in fullwidth alphanumeric mode, which this set does not cover. The
+ * typed glyph stays in the input, as the side-question triggers do.
+ */
+export const COMMAND_TRIGGERS = Object.freeze([">", "》"]);
+
+/**
  * Turn one catalog row into the shape the search and row renderers need.
  *
  * The label is localized, but the aliases users type are usually English, so

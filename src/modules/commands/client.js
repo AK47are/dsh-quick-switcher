@@ -5,6 +5,7 @@ import { filterEntries } from "../../core/lib/search.js";
 import { createRecentCommands } from "./recent.js";
 import { locale } from "./locale.js";
 import {
+  COMMAND_TRIGGERS,
   commandContext,
   createCommandStore,
   resolveCommand,
@@ -109,7 +110,7 @@ export default defineModule("commands", (api) => {
       store.refresh();
       const unsubscribe = store.subscribe(() => panel.notify());
       return {
-        matchers: [prefixMatcher(">", { id: "commands", priority: 10, view })],
+        matchers: [prefixMatcher(COMMAND_TRIGGERS, { id: "commands", priority: 10, view })],
         dispose: unsubscribe,
       };
     },

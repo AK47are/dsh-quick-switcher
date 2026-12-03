@@ -339,6 +339,21 @@ test("a refreshed running row the host does not list is marked stopped", async (
   store.dispose();
 });
 
+test("refreshing keeps a live running answer instead of the slower host write", async () => {
+  const host = fakeHost();
+  const cache = fakeCache([
+    record("live", { status: "running", sessionId: "s1", answer: "fresh" }),
+  ]);
+  const { store } = makeStore(host, { cache });
+  host.state.records.set(
+    "live",
+    record("live", { status: "running", sessionId: "s1", answer: "stale" }),
+  );
+  await store.refresh("s1");
+  assert.equal(store.find("live").answer, "fresh");
+  store.dispose();
+});
+
 test("usage asks the host with the configured cap", async () => {
   const host = fakeHost();
   const { store } = makeStore(host);

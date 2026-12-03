@@ -605,6 +605,15 @@ export function createAskStore({
     const records = Array.isArray(payload?.records) ? payload.records : [];
     const seen = new Set();
     for (const value of records) {
+      const local = value !== null && typeof value === "object" ? find(value.id) : null;
+      // The list is written on the host's slower persistence clock, while the
+      // event channel carries every delta. For a record that is still running
+      // on both sides, the live local copy is newer; a list snapshot must not
+      // roll it back by the last persistence window.
+      if (value?.status === "running" && local?.status === "running") {
+        seen.add(value.id);
+        continue;
+      }
       const record = upsert(value, { fromHost: true });
       if (record !== null) seen.add(record.id);
     }

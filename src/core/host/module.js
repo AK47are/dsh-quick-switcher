@@ -32,6 +32,7 @@ export function defineHostModule(id, setup) {
  * @property {object} agents
  * @property {object} llm
  * @property {object} sessionController
+ * @property {object} workingDirectory resolves a live agent's committed directory
  * @property {(name: string, listener: Function, options?: object) => () => void} on
  * @property {(callback: () => unknown, label?: string) => () => void} effect
  * @property {{ info: Function, warn: Function, error: Function }} log

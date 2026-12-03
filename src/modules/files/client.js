@@ -5,12 +5,16 @@ import { fuzzyMatch } from "../../core/lib/search.js";
 import { locale } from "./locale.js";
 import { fileAddress, normalizeLocation, splitFilePath, splitQuery } from "./path.js";
 import { focusSidebarPane } from "./rightbar.js";
+import { IGNORED_PATH } from "./shared.js";
 
 /** A panel search runs on every keystroke; the Host index only needs the settled text. */
 const DEBOUNCE_MS = 120;
 
 /** Results are cheap to rebuild but the map would otherwise grow with every keystroke. */
 const CACHE_LIMIT = 60;
+
+/** Setting that decides whether candidates git ignores stay in the list. */
+const SHOW_IGNORED_FIELD = "showIgnoredFiles";
 
 function cacheKey(sessionId, query) {
   return `${sessionId}\u0000${query}`;
@@ -33,6 +37,44 @@ function trimCache(cache) {
  */
 function queryOf(state) {
   return String(state?.filter ?? "").trim();
+}
+
+/** Canonical spelling for comparing a candidate path with git's answer. */
+function normalizeCandidatePath(path) {
+  return String(path ?? "").replace(/\\/g, "/");
+}
+
+/**
+ * Ask the Host which candidates git ignores.
+ *
+ * The answer only filters rows the search already returned, so a failed check
+ * must leave every row visible: hiding files on a broken answer would look
+ * like a search bug. The caller turns `ok: false` into a note.
+ */
+async function ignoredPaths(sessionId, items, signal) {
+  const paths = items
+    .map((item) => normalizeCandidatePath(item?.path))
+    .filter((path) => path !== "");
+  if (paths.length === 0) return { ok: true, ignored: new Set() };
+  try {
+    const response = await fetch(IGNORED_PATH, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ sessionId, paths }),
+      signal,
+    });
+    if (response.ok !== true) return { ok: false };
+    const result = await response.json();
+    if (result?.ok !== true) return { ok: false };
+    return {
+      ok: true,
+      ignored: new Set((result.ignored ?? []).map(normalizeCandidatePath)),
+    };
+  } catch {
+    // A cancelled check is not a failure the reader needs to see; the next
+    // query replaces this one anyway.
+    return { ok: false };
+  }
 }
 
 /**
@@ -119,11 +161,40 @@ export default defineModule("files", (api) => {
     descriptionKey: "filesDescription",
     entry: { seed: "@" },
     locale,
+    settings: {
+      labelKey: "filesTitle",
+      groups: [
+        {
+          fields: [
+            {
+              id: SHOW_IGNORED_FIELD,
+              type: "boolean",
+              default: true,
+              labelKey: "settingsShowIgnoredTitle",
+              descriptionKey: "settingsShowIgnoredDescription",
+              hintKey: "settingsShowIgnoredHint",
+            },
+          ],
+        },
+      ],
+    },
     mount(panel) {
       /** Settled queries, keyed by session and filter text. */
       const cache = new Map();
       /** The one query currently waiting or in flight. */
       let pending = null;
+      /** Mirrors the setting so the view and the key handler stay in step. */
+      let showIgnored = api.settings.get(SHOW_IGNORED_FIELD) !== false;
+      // A toggle from the settings page must reach an open panel: the cached
+      // rows were filtered under the old rule, so they are dropped and the
+      // view asks again.
+      const stopSettings = api.settings.subscribe(() => {
+        const next = api.settings.get(SHOW_IGNORED_FIELD) !== false;
+        if (next === showIgnored) return;
+        showIgnored = next;
+        cache.clear();
+        panel.notify();
+      });
 
       function cancelPending() {
         if (pending === null) return;
@@ -161,14 +232,25 @@ export default defineModule("files", (api) => {
           if (controller.signal.aborted) return;
           Promise.resolve()
             .then(() => search(state.sessionId, query, controller.signal))
-            .then((result) => {
+            .then(async (result) => {
               if (controller.signal.aborted) return;
-              settle(
-                key,
-                result?.ok === true
-                  ? { status: "ready", items: result.items ?? [] }
-                  : { status: "error", reason: result?.reason ?? null },
-              );
+              if (result?.ok !== true) {
+                settle(key, { status: "error", reason: result?.reason ?? null });
+                return;
+              }
+              const items = Array.isArray(result.items) ? result.items : [];
+              if (showIgnored || items.length === 0) {
+                settle(key, { status: "ready", items, ignored: null, ignoreFailed: false });
+                return;
+              }
+              const checked = await ignoredPaths(state.sessionId, items, controller.signal);
+              if (controller.signal.aborted) return;
+              settle(key, {
+                status: "ready",
+                items,
+                ignored: checked.ok ? checked.ignored : null,
+                ignoreFailed: !checked.ok,
+              });
             })
             .catch((error) => {
               if (controller.signal.aborted) return;
@@ -199,9 +281,8 @@ export default defineModule("files", (api) => {
        * directories too and they are dropped before a row exists, so Enter,
        * Shift+Enter and the digit jump all mean "open this file". The location
        * trails the name on the same line and is left out when the query already
-       * names that directory, which is every directory listing. Enter leaves
-       * the caret where the panel found it, Shift+Enter moves it into the
-       * preview.
+       * names that directory, which is every directory listing. Enter moves the
+       * caret into the preview; Shift+Enter leaves it where the panel found it.
        */
       function fileRow(candidate, query, sessionId) {
         const path = String(candidate?.path ?? "");
@@ -229,16 +310,45 @@ export default defineModule("files", (api) => {
         }
         row.run = () => {
           if (!openCandidate(sessionId, path)) return;
-          panel.close();
-        };
-        row.shiftRun = () => {
-          if (!openCandidate(sessionId, path)) return;
-          // Skipping focus restoration keeps the panel from yanking the caret
-          // back to the composer while the Sidebar column is opening.
+          // Enter is "show me this file": the caret follows the preview instead
+          // of snapping back to the composer.
           panel.close({ restoreFocus: false });
           focusSidebarPane(globalThis.document, sessionId);
         };
+        row.shiftRun = () => {
+          if (!openCandidate(sessionId, path)) return;
+          // Shift+Enter keeps the caret where the panel found it, so the next
+          // query can be typed without clicking back into the composer.
+          panel.close();
+        };
         return row;
+      }
+
+      /**
+       * Alt+I flips whether git-ignored candidates stay in the list.
+       *
+       * Alt is required because the query input owns every plain letter. The
+       * physical key is the source of truth: on macOS Alt+I is a dead key for
+       * another character, so `key` never spells "i" there; synthetic events
+       * that omit `code` still fall back to the letter. The settings store
+       * applies the new value synchronously, so the subscription above drops the
+       * cached rows and the view asks again under the new rule.
+       */
+      function onListKeydown(event) {
+        if (event?.repeat === true) return false;
+        if (event?.altKey !== true) return false;
+        if (event.shiftKey === true || event.ctrlKey === true || event.metaKey === true) {
+          return false;
+        }
+        const code = typeof event.code === "string" ? event.code : "";
+        if (code !== "") {
+          if (code !== "KeyI") return false;
+        } else {
+          const key = typeof event.key === "string" ? event.key.toLowerCase() : "";
+          if (key !== "i") return false;
+        }
+        api.settings.set(SHOW_IGNORED_FIELD, !showIgnored);
+        return true;
       }
 
       function view(state) {
@@ -247,9 +357,17 @@ export default defineModule("files", (api) => {
         const entry = key === null ? undefined : cache.get(key);
         const items =
           entry?.status === "ready" && Array.isArray(entry.items) ? entry.items : [];
-        const rows = items
-          .filter((candidate) => candidate?.kind === "file")
-          .map((candidate) => fileRow(candidate, query, state.sessionId));
+        // Only a settled check can hide rows: a failed one keeps every row so a
+        // broken filter never looks like an empty result.
+        const ignored = !showIgnored && entry?.ignored instanceof Set ? entry.ignored : null;
+        const files = items.filter((candidate) => candidate?.kind === "file");
+        const visible =
+          ignored === null
+            ? files
+            : files.filter(
+                (candidate) => !ignored.has(normalizeCandidatePath(candidate?.path)),
+              );
+        const rows = visible.map((candidate) => fileRow(candidate, query, state.sessionId));
 
         let emptyText = null;
         if (state.sessionId === null) emptyText = api.t("filesNoSession");
@@ -263,20 +381,28 @@ export default defineModule("files", (api) => {
           // hold nothing but folders while the files sit one level down. Saying
           // "no matching files" there would be a lie, and "the folder holds no
           // files" would be a guess.
-          emptyText =
-            items.length === 0 ? api.t("filesEmpty") : api.t("filesOnlyDirectories");
+          if (items.length === 0) emptyText = api.t("filesEmpty");
+          else if (files.length === 0) emptyText = api.t("filesOnlyDirectories");
+          else emptyText = api.t("filesAllIgnored");
         }
+
+        const ignoreFailed = !showIgnored && entry?.ignoreFailed === true;
 
         return {
           placeholder: api.t("placeholderFiles"),
           searchAria: api.t("searchAriaFiles"),
           listLabel: api.t("listLabelFiles"),
           rows,
+          keydown: onListKeydown,
           emptyText,
-          note: null,
+          note: ignoreFailed ? api.t("filesIgnoredUnavailable") : null,
           hints: [
             { keys: ["Enter"], label: api.t("hintFilesOpen") },
             { keys: ["Shift+Enter"], label: api.t("hintFilesPreview") },
+            {
+              keys: ["Alt+I"],
+              label: api.t(showIgnored ? "hintHideIgnored" : "hintShowIgnored"),
+            },
             { keys: ["Esc"], label: api.t("hintClose") },
           ],
           count:
@@ -299,6 +425,7 @@ export default defineModule("files", (api) => {
         dispose() {
           cancelPending();
           cache.clear();
+          stopSettings();
         },
       };
     },

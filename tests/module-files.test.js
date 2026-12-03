@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import files from "../src/modules/files/client.js";
+import { IGNORED_PATH } from "../src/modules/files/shared.js";
 
 const t = (key, params) => {
   if (params === undefined) return key;
@@ -29,7 +30,25 @@ function panelOf(overrides = {}) {
   };
 }
 
-function createHarness({ references, sidebarRight } = {}) {
+/** A settings scope with the same synchronous emit the real store has. */
+function createSettings(initial = {}) {
+  const values = new Map(Object.entries(initial));
+  const listeners = new Set();
+  return {
+    get: (fieldId) => values.get(fieldId),
+    set(fieldId, value) {
+      values.set(fieldId, value);
+      for (const listener of [...listeners]) listener();
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+}
+
+function createHarness({ references, sidebarRight, settings } = {}) {
+  const scope = settings ?? createSettings();
   const api = {
     id: "files",
     t,
@@ -44,14 +63,14 @@ function createHarness({ references, sidebarRight } = {}) {
       const dispose = callback();
       return typeof dispose === "function" ? dispose : () => {};
     },
-    settings: { get: () => undefined, set() {}, subscribe: () => () => {} },
+    settings: scope,
     log: {},
   };
   const spec = files.setup(api);
   const panel = panelOf();
   const mounted = spec.mount(panel);
   const matcher = mounted.matchers[0];
-  return { api, spec, panel, mounted, matcher };
+  return { api, spec, panel, mounted, matcher, settings: scope };
 }
 
 /** A Host stand-in that records every query it is asked and answers one list. */
@@ -65,9 +84,12 @@ function referencesReturning(value) {
   };
 }
 
-function harnessWith(value, sidebarRight) {
+function harnessWith(value, sidebarRight, settings) {
   const references = referencesReturning(value);
-  return { ...createHarness({ references, sidebarRight }), references };
+  return {
+    ...createHarness({ references, sidebarRight, settings }),
+    references,
+  };
 }
 
 /** Settle one query against the harness's fixed Host result. */
@@ -76,6 +98,21 @@ async function settled(harness, query) {
   harness.matcher.view(state, harness.panel).load();
   await new Promise((resolve) => setTimeout(resolve, 180));
   return { state, view: harness.matcher.view(state, harness.panel) };
+}
+
+/** Answer every ignore check with one fixed body and record the requests. */
+async function withIgnoreAnswer(answer, run) {
+  const original = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url, body: JSON.parse(init.body) });
+    return { ok: true, json: async () => answer };
+  };
+  try {
+    return { result: await run(), calls };
+  } finally {
+    globalThis.fetch = original;
+  }
 }
 
 function candidates() {
@@ -94,6 +131,15 @@ test("only the at prefix claims the query and no session explains itself", () =>
   const view = harness.matcher.view(state, harness.panel);
   assert.deepEqual(view.rows, []);
   assert.equal(view.emptyText, "filesNoSession");
+});
+
+test("the module declares the ignore switch with showing as the default", () => {
+  const harness = createHarness();
+  const field = harness.spec.settings.groups[0].fields[0];
+  assert.equal(field.id, "showIgnoredFiles");
+  assert.equal(field.type, "boolean");
+  assert.equal(field.default, true);
+  assert.equal(field.labelKey, "settingsShowIgnoredTitle");
 });
 
 test("a settled search lists files only and puts the location on the same row", async () => {
@@ -158,7 +204,7 @@ test("a fragment spanning the directory and the name marks both fields", async (
   assert.deepEqual([...view.rows[0].meta[0].positions], [0, 1, 2]);
 });
 
-test("a file row opens the preview, and Shift+Enter hands over the focus", async () => {
+test("a file row opens the preview on Enter and hands over the focus", async () => {
   const opened = [];
   const harness = harnessWith([{ path: "src/app.js", kind: "file" }], {
     openResource: (address) => opened.push(address),
@@ -168,11 +214,11 @@ test("a file row opens the preview, and Shift+Enter hands over the focus", async
   view.rows[0].run();
   assert.equal(opened.length, 1);
   assert.match(opened[0], /^dsh-resource:\/\/file\/session\/s1\/src\/app\.js$/u);
-  assert.equal(harness.panel.closed, true);
+  assert.deepEqual(harness.panel.closed, { restoreFocus: false });
 
   view.rows[0].shiftRun();
   assert.equal(opened.length, 2);
-  assert.deepEqual(harness.panel.closed, { restoreFocus: false });
+  assert.equal(harness.panel.closed, true);
 });
 
 test("an open failure keeps the overlay and reports the file error", async () => {
@@ -181,6 +227,94 @@ test("an open failure keeps the overlay and reports the file error", async () =>
   view.rows[0].run();
   assert.equal(harness.panel.error, "fileOpenFailed");
   assert.equal(harness.panel.closed, undefined);
+});
+
+test("alt+i flips the ignore switch and asks the host again", async () => {
+  const harness = harnessWith([{ path: "src/app.js", kind: "file" }]);
+  const { state, view } = await settled(harness, "@app");
+  assert.equal(harness.panel.notifications, 1);
+
+  assert.equal(view.keydown({ key: "i", altKey: true }), true);
+  assert.equal(harness.settings.get("showIgnoredFiles"), false);
+  assert.equal(harness.panel.notifications, 2);
+
+  const { calls } = await withIgnoreAnswer({ ok: true, ignored: [] }, async () => {
+    const reloaded = harness.matcher.view(state, harness.panel);
+    assert.equal(reloaded.emptyText, "filesLoading");
+    reloaded.load();
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    return harness.matcher.view(state, harness.panel);
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, IGNORED_PATH);
+  assert.deepEqual(calls[0].body, { sessionId: "s1", paths: ["src/app.js"] });
+});
+
+test("alt+i ignores other modifiers and every plain letter", async () => {
+  const harness = harnessWith([{ path: "src/app.js", kind: "file" }]);
+  const { view } = await settled(harness, "@app");
+  assert.equal(view.keydown({ key: "i" }), false);
+  assert.equal(view.keydown({ key: "i", altKey: true, shiftKey: true }), false);
+  assert.equal(view.keydown({ key: "i", altKey: true, ctrlKey: true }), false);
+  assert.equal(view.keydown({ key: "h", altKey: true }), false);
+  assert.equal(view.keydown({ key: "i", altKey: true, repeat: true }), false);
+  // A physical key that is not I wins over the letter: layouts can make Alt+I
+  // type something entirely different.
+  assert.equal(view.keydown({ key: "i", code: "KeyH", altKey: true }), false);
+  assert.equal(harness.settings.get("showIgnoredFiles"), undefined);
+});
+
+test("alt+i follows the physical key when the layout types a dead key", async () => {
+  const harness = harnessWith([{ path: "src/app.js", kind: "file" }]);
+  const { view } = await settled(harness, "@app");
+  assert.equal(view.keydown({ key: "ˆ", code: "KeyI", altKey: true }), true);
+  assert.equal(harness.settings.get("showIgnoredFiles"), false);
+});
+
+test("candidates git ignores are dropped and the rest stay", async () => {
+  const harness = harnessWith(
+    [
+      { path: "src/app.js", kind: "file" },
+      { path: "src/main.js", kind: "file" },
+    ],
+    undefined,
+    createSettings({ showIgnoredFiles: false }),
+  );
+  const { result } = await withIgnoreAnswer({ ok: true, ignored: ["src/app.js"] }, () =>
+    settled(harness, "@"),
+  );
+  assert.deepEqual(
+    result.view.rows.map((row) => row.title),
+    ["main.js"],
+  );
+  assert.equal(result.view.count, "countFiles:1");
+  assert.equal(result.view.note, null);
+});
+
+test("a failed ignore check keeps every row and says so", async () => {
+  const harness = harnessWith(
+    [{ path: "src/app.js", kind: "file" }],
+    undefined,
+    createSettings({ showIgnoredFiles: false }),
+  );
+  const { result } = await withIgnoreAnswer({ ok: false, code: "no-git" }, () =>
+    settled(harness, "@"),
+  );
+  assert.equal(result.view.rows.length, 1);
+  assert.equal(result.view.note, "filesIgnoredUnavailable");
+});
+
+test("a result whose files are all ignored says so", async () => {
+  const harness = harnessWith(
+    [{ path: "src/app.js", kind: "file" }],
+    undefined,
+    createSettings({ showIgnoredFiles: false }),
+  );
+  const { result } = await withIgnoreAnswer({ ok: true, ignored: ["src/app.js"] }, () =>
+    settled(harness, "@"),
+  );
+  assert.deepEqual(result.view.rows, []);
+  assert.equal(result.view.emptyText, "filesAllIgnored");
 });
 
 test("a listing that holds only directories says so instead of claiming no match", async () => {

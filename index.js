@@ -11,7 +11,7 @@ import { createHostRegistry } from "./src/core/host/registry.js";
 import { hostModules } from "./src/modules/host-manifest.js";
 
 export const name = "dsh-quick-switcher";
-export const inject = ["webServer", "agents", "llm", "sessionController"];
+export const inject = ["webServer", "agents", "llm", "sessionController", "workingDirectory"];
 
 export function apply(ctx) {
   const registry = createHostRegistry({ ctx });

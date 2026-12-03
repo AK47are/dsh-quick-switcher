@@ -9,14 +9,19 @@ import { createAskSettings } from "./settings.js";
 import { readAskRecordLimit } from "./storage.js";
 
 export default defineModule("ask", (api) => {
-  // The store outlives every panel mount, so a running answer keeps streaming
-  // while the panel is closed and its records survive reopen. The attachment,
-  // model, and storage-cap preferences are read through the settings scope at
-  // request or write time: a change applies without rebuilding the store.
+  // The host owns the tasks and records; this store is the cache and command
+  // surface. It outlives every panel mount, so closing the panel only detaches
+  // a view and the answer keeps arriving on the event channel. The attachment,
+  // model, cap, and concurrency preferences are read at request time: a change
+  // applies to the next question without rebuilding the store.
   const store = createAskStore({
     translate: (key, params) => api.t(key, params),
     includeAttachments: () => api.settings.get("includeAttachments"),
     recordLimit: () => readAskRecordLimit(api.settings.get("recordLimit")),
+    caps: () => ({
+      maxConcurrent: api.settings.get("maxConcurrent"),
+      maxPerSession: api.settings.get("maxPerSession"),
+    }),
     // A null model means "follow the session"; the host resolves that, so the
     // client only sends a model when one is pinned. The effort is always sent:
     // its lowest default is the point of the setting, and the host floors it on
@@ -30,6 +35,10 @@ export default defineModule("ask", (api) => {
         effort: typeof effort === "string" && effort !== "" ? effort : LOWEST_EFFORT,
       };
     },
+    // The settle publish point. Nothing draws a notification yet; another
+    // module or a future message plugin can read this store without importing
+    // the ask module.
+    onActivity: (snapshot) => api.shared.store("ask.activity").publish(snapshot),
   });
 
   // The settings control renders the cap, the readout of the live record list,
@@ -60,6 +69,8 @@ export default defineModule("ask", (api) => {
               descriptionKey: "settingsAttachmentsDescription",
               hintKey: "settingsAttachmentsHint",
             },
+            askSettings.concurrencyGlobalField,
+            askSettings.concurrencySessionField,
             askSettings.recordLimitField,
           ],
         },
@@ -114,11 +125,8 @@ export default defineModule("ask", (api) => {
           unsubscribe();
           unsubscribeUi();
           ui.dispose();
-          // Closing the panel aborts the session's running answer but keeps
-          // what was already received; the record can be reopened and
-          // regenerated from the next visit.
-          const sessionId = view.getSessionId();
-          if (sessionId !== null) store.abortSession(sessionId);
+          // Closing the panel only releases this mount: the host task and the
+          // record stay, and the store keeps them for the next visit.
         },
       };
     },

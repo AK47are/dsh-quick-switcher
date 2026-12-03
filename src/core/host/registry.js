@@ -29,6 +29,8 @@ export function createHostRegistry({ ctx, log = console }) {
         llm: ctx.llm,
         sessionController: ctx.sessionController,
         workingDirectory: ctx.workingDirectory,
+        get: (name) => (typeof ctx.get === "function" ? ctx.get(name) : undefined),
+        emit: (name, ...args) => (typeof ctx.emit === "function" ? ctx.emit(name, ...args) : undefined),
         on: (name, listener, options) => ctx.on(name, listener, options),
         effect: (callback, label) => ctx.effect(callback, label ?? `quick-switcher: host ${id}`),
         log: {

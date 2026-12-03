@@ -72,9 +72,11 @@ Type `?` or `？` and the question, then press Enter. The answer streams into th
 - The thinking block appears only when the model actually returns reasoning; the default lowest effort may be `off`, in which case there is nothing to show
 - Thinking never travels with copy or fork: `C` copies only the answer, and `F` writes only the question and answer into the new session
 - The model defaults to the current session model at the lowest reasoning effort; both can be fixed in Settings, and regenerating reads them again
-- Closing the panel or refreshing aborts generation and keeps the received answer and thinking, marked as stopped; records live in browser local storage and survive a refresh
+- Closing the panel or the browser window leaves generation running in the host; when you come back the record is in the `?` list with the full answer, and a still-running one reattaches and keeps streaming
+- Refreshing only drops the page connection; the host task continues and the list fills in from the host
 - Regenerating clears the answer and thinking, reads the model, level and attachment switch from the current settings, and reads the pending card currently on screen; a fork carries only the question and answer
-- Record storage in Settings defaults to 1 MB and takes any size in MB; the readout shows the space in use and about how many side questions fit, including an estimate before the first record; clearing local records takes two clicks
+- At most 3 side questions run per session and 10 globally; the ask row greys out at the cap, and both caps are editable in Settings
+- Record storage in Settings defaults to 1 MB and lives under `dsh-quick-switcher/ask-records` in the local DSH data directory, with the browser keeping only a cache; the readout and clearing act on the host files, and clearing takes two clicks
 - In the detail view, `i` or a click on the locked question box returns to the list, `C` copies, `R` regenerates, `F` forks and `S` stops
 
 ## Privacy
@@ -82,7 +84,7 @@ Type `?` or `？` and the question, then press Enter. The answer streams into th
 Apart from the model request a side question makes, the plugin sends nothing.
 
 - Settings, mode switches, the default mode and session access times live in browser local storage
-- Side-question records live in browser local storage; Settings can cap or clear them. A side question never enters the DSH session log, and only an explicit fork writes the question and answer into a new session
+- Side-question records live under `dsh-quick-switcher/ask-records` in the local DSH data directory, unencrypted; Settings can cap or clear them. A side question never enters the DSH session log, and only an explicit fork writes the question and answer into a new session
 - Asking or regenerating a side question sends the conversation the model can see, its tool calls and the running step to the selected provider; images and files ride along by default and can be turned off in Settings
 - The side-question host endpoints are internal to the local DSH host and are not a public API
 - Workspace-path directory reads and directory creation go through local host endpoints; they touch only this machine and send nothing
@@ -94,7 +96,8 @@ Apart from the model request a side question makes, the plugin sends nothing.
 - Side question needs a configured model provider
 - Several features read DSH internals, so a DSH release that renames them can break a mode until it is updated
 - Archived sessions never appear in the default and workspace lists, only in the `~` archive mode; blank drafts and subagent sessions never appear in any list; and browser-local state does not follow you to another browser
-- Two DSH windows write their own record snapshots, so the later write replaces the earlier one; a refresh interrupts the streaming side question, which can only be reopened as stopped
+- There is no completion notice while the page is closed; a background answer waits in the `?` list
+- Restarting the host interrupts running side questions; the record is marked stopped and keeps what arrived
 
 ## Documentation
 

@@ -1,57 +1,36 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createAskStore } from "../src/modules/ask/client-store.js";
 import {
-  canFork,
-  createAskStore,
-} from "../src/modules/ask/logic.js";
-import { ASK_PATH, FORK_PATH, UNLOADED_MESSAGE } from "../src/modules/ask/shared.js";
-import { parseAskRecords, serializeAskRecords, weighAskRecords } from "../src/modules/ask/storage.js";
+  ASK_CLEAR_PATH,
+  ASK_EVENTS,
+  ASK_MIGRATE_PATH,
+  ASK_PATH,
+  ASK_RECORDS_PATH,
+  ASK_REGENERATE_PATH,
+  ASK_STOP_PATH,
+  ASK_USAGE_PATH,
+  FORK_PATH,
+} from "../src/modules/ask/shared.js";
 
-const t = (key) => key;
-
-/** A record storage double that keeps the last written snapshot in memory. */
-function fakeRecordStorage(initial = []) {
-  const state = {
-    records: initial.slice(),
-    text: serializeAskRecords(initial),
-    saves: 0,
-    clears: 0,
-  };
+/** A Fetch `Response` double with the two fields the store reads. */
+function response(status, payload) {
   return {
-    state,
-    // The stored text keeps `running`; loading is what turns it into aborted,
-    // exactly like the real facade.
-    load: () => parseAskRecords(state.text),
-    save(records) {
-      state.saves += 1;
-      state.records = records.slice();
-      state.text = serializeAskRecords(records);
-      return { ok: true, records: state.records, text: state.text };
-    },
-    clear() {
-      state.clears += 1;
-      state.records = [];
-      state.text = "";
+    ok: status >= 200 && status < 300,
+    status,
+    async json() {
+      return payload;
     },
   };
 }
 
-/** A browser-shaped event target without a real DOM. */
-function fakeWindow() {
-  const document = new EventTarget();
-  document.visibilityState = "visible";
-  const window = new EventTarget();
-  window.document = document;
-  return window;
-}
-
-/** One record as it would come back from storage. */
-function storedRecord(overrides = {}) {
+/** One record with the host shape; overrides are applied last. */
+function record(id, overrides = {}) {
   return {
-    id: "ask-1",
+    id,
     sessionId: "s1",
-    question: "q",
-    answer: "a",
+    question: "why?",
+    answer: "",
     reasoning: "",
     includeAttachments: true,
     choice: { provider: "", model: "", effort: "lowest" },
@@ -60,718 +39,398 @@ function storedRecord(overrides = {}) {
     effort: "",
     effortName: "",
     usage: null,
-    status: "done",
+    status: "running",
     error: null,
-    atSeq: 1,
-    startedAt: 1000,
+    atSeq: 0,
+    startedAt: 1,
+    finishedAt: null,
     ...overrides,
   };
 }
 
-function sse(...events) {
-  return events.map((event) => `data: ${JSON.stringify(event)}\n\n`);
+function fakeCache(initial = []) {
+  const state = { records: initial.slice(), saves: 0, clears: 0 };
+  return {
+    state,
+    load: () => state.records.slice(),
+    save(records) {
+      state.saves += 1;
+      state.records = records.slice();
+      return { ok: true, records: state.records, text: "" };
+    },
+    clear() {
+      state.clears += 1;
+      state.records = [];
+    },
+  };
+}
+
+function fakeLegacy(initial = []) {
+  const state = { records: initial.slice(), clears: 0 };
+  return {
+    state,
+    load: () => state.records.slice(),
+    clear() {
+      state.clears += 1;
+      state.records = [];
+    },
+  };
 }
 
 /**
- * A body whose reads hang after the scripted blocks, which models a live
- * connection: the store only leaves the running state on `done`, `error`, or
- * an explicit stop.
+ * A host double: the POST routes answer JSON, the records route answers the
+ * current map, and the event channel is captured so a test can push frames.
  */
-function heldStream(blocks) {
-  let index = 0;
-  return {
-    getReader: () => ({
-      read: async () => {
-        if (index < blocks.length) {
-          return { value: new TextEncoder().encode(blocks[index++]), done: false };
-        }
-        return new Promise(() => {});
-      },
-    }),
+function fakeHost() {
+  const state = {
+    records: new Map(),
+    calls: [],
+    askStatus: 200,
+    askError: "refused",
+    emit: null,
+    closed: false,
   };
-}
 
-/** A body that ends after its blocks, which models a dropped connection. */
-function closedStream(blocks) {
-  let index = 0;
-  return {
-    getReader: () => ({
-      read: async () => {
-        if (index >= blocks.length) return { value: undefined, done: true };
-        return { value: new TextEncoder().encode(blocks[index++]), done: false };
-      },
-    }),
-  };
-}
-
-function responseOf(body) {
-  return {
-    ok: true,
-    status: 200,
-    body,
-    json: async () => ({}),
-  };
-}
-
-async function flush() {
-  await new Promise((resolve) => setImmediate(resolve));
-  await new Promise((resolve) => setImmediate(resolve));
-}
-
-test("the client store calls the same host paths the host half serves", () => {
-  assert.equal(ASK_PATH, "/dsh-quick-switcher/ask");
-  assert.equal(FORK_PATH, "/dsh-quick-switcher/fork");
-});
-
-test("an answer streams into one record and finishes", async () => {
-  const store = createAskStore({
-    request: async () =>
-      responseOf(
-        heldStream(
-          sse(
-            { type: "start", atSeq: 4, model: "m" },
-            { type: "delta", text: "hel" },
-            { type: "delta", text: "lo" },
-            { type: "done" },
-          ),
-        ),
-      ),
-    now: () => 0,
-  });
-
-  const created = store.ask("s1", "  why?  ");
-  assert.equal(created.status, "running");
-  assert.equal(created.question, "why?");
-  await flush();
-
-  const settled = store.find(created.id);
-  assert.equal(settled.answer, "hello");
-  assert.equal(settled.status, "done");
-  assert.equal(settled.model, "m");
-  assert.equal(settled.atSeq, 4);
-  assert.deepEqual(store.entriesOf("s1").map((record) => record.id), [created.id]);
-});
-
-test("a session runs one side question at a time", async () => {
-  const store = createAskStore({
-    request: () => new Promise(() => {}),
-    now: () => 0,
-  });
-
-  const first = store.ask("s1", "one");
-  assert.notEqual(first, null);
-  assert.equal(store.ask("s1", "two"), null);
-  assert.equal(store.entriesOf("s1").length, 1);
-  // Another session is independent.
-  assert.notEqual(store.ask("s2", "three"), null);
-  await flush();
-});
-
-test("stopping keeps the partial answer and marks the record", async () => {
-  const store = createAskStore({
-    request: async () =>
-      responseOf(
-        heldStream(
-          sse({ type: "start", atSeq: 1, model: "m" }, { type: "delta", text: "half" }),
-        ),
-      ),
-    now: () => 0,
-  });
-
-  const record = store.ask("s1", "q");
-  await flush();
-  assert.equal(store.find(record.id).answer, "half");
-
-  assert.equal(store.stop("s1", record.id), true);
-  const stopped = store.find(record.id);
-  assert.equal(stopped.status, "aborted");
-  assert.equal(stopped.answer, "half");
-
-  await flush();
-  assert.equal(store.find(record.id).status, "aborted");
-});
-
-test("closing the panel only aborts the session it was showing", async () => {
-  const store = createAskStore({
-    request: () => new Promise(() => {}),
-    now: () => 0,
-  });
-  const kept = store.ask("s1", "one");
-  const closed = store.ask("s2", "two");
-  store.abortSession("s2");
-
-  assert.equal(store.find(kept.id).status, "running");
-  assert.equal(store.find(closed.id).status, "aborted");
-  await flush();
-});
-
-test("a dropped connection becomes an error, not a silent finish", async () => {
-  const store = createAskStore({
-    request: async () =>
-      responseOf(closedStream(sse({ type: "delta", text: "par" }))),
-    now: () => 0,
-  });
-  const record = store.ask("s1", "q");
-  await flush();
-
-  const settled = store.find(record.id);
-  assert.equal(settled.status, "error");
-  assert.equal(settled.answer, "par");
-  assert.equal(settled.error, "askDisconnected");
-});
-
-test("reasoning streams into the record and survives a stop", async () => {
-  const store = createAskStore({
-    request: async () =>
-      responseOf(
-        heldStream(
-          sse(
-            { type: "start", atSeq: 1, model: "m" },
-            { type: "reasoning", text: "think " },
-            { type: "reasoning", text: "again" },
-            { type: "delta", text: "ans" },
-          ),
-        ),
-      ),
-    now: () => 0,
-  });
-
-  const record = store.ask("s1", "q");
-  await flush();
-  const running = store.find(record.id);
-  assert.equal(running.reasoning, "think again");
-  assert.equal(running.answer, "ans");
-
-  assert.equal(store.stop("s1", record.id), true);
-  assert.equal(store.find(record.id).reasoning, "think again");
-  await flush();
-});
-
-test("regenerating clears the answer and asks the same question again", async () => {
-  const streams = [
-    heldStream(
-      sse(
-        { type: "start", atSeq: 0 },
-        { type: "reasoning", text: "old think" },
-        { type: "delta", text: "old" },
-        { type: "done" },
-      ),
-    ),
-    heldStream(
-      sse(
-        { type: "start", atSeq: 0 },
-        { type: "reasoning", text: "new think" },
-        { type: "delta", text: "new" },
-        { type: "done" },
-      ),
-    ),
-  ];
-  const seen = [];
-  const store = createAskStore({
-    request: async (path, body) => {
-      seen.push({ path, body });
-      return responseOf(streams.shift());
-    },
-    now: () => 0,
-  });
-
-  const record = store.ask("s1", "q");
-  await flush();
-  assert.equal(store.find(record.id).answer, "old");
-  assert.equal(store.find(record.id).reasoning, "old think");
-
-  assert.equal(store.regenerate("s1", record.id), true);
-  assert.equal(store.find(record.id).answer, "");
-  assert.equal(store.find(record.id).reasoning, "");
-  await flush();
-
-  assert.equal(store.find(record.id).answer, "new");
-  assert.equal(store.find(record.id).reasoning, "new think");
-  assert.equal(store.find(record.id).status, "done");
-  assert.equal(seen.length, 2);
-  assert.equal(seen[1].body.question, "q");
-  assert.equal(seen[0].body.includeAttachments, true);
-  assert.equal(seen[1].body.includeAttachments, true);
-});
-
-test("the attachment preference is read at question time and again on regenerate", async () => {
-  let include = false;
-  const seen = [];
-  const store = createAskStore({
-    request: async (path, body) => {
-      seen.push({ path, body });
-      return responseOf(heldStream(sse({ type: "done" })));
-    },
-    now: () => 0,
-    includeAttachments: () => include,
-  });
-
-  const record = store.ask("s1", "q");
-  await flush();
-  assert.equal(seen[0].body.includeAttachments, false);
-
-  // The switch is the current intent, so a change applies to the retry and the
-  // record keeps the policy of its latest request.
-  include = true;
-  assert.equal(store.regenerate("s1", record.id), true);
-  await flush();
-  assert.equal(seen[1].body.includeAttachments, true);
-  assert.equal(store.find(record.id).includeAttachments, true);
-
-  const next = store.ask("s1", "q2");
-  await flush();
-  assert.equal(store.find(next.id).includeAttachments, true);
-  assert.equal(seen[2].body.includeAttachments, true);
-});
-
-test("the pinned model and level are read again on regenerate", async () => {
-  let choice = { provider: "q", model: "claude", effort: "low" };
-  const seen = [];
-  const store = createAskStore({
-    request: async (path, body) => {
-      seen.push({ path, body });
-      return responseOf(
-        heldStream(
-          sse(
-            {
-              type: "start",
-              atSeq: 0,
-              provider: "q",
-              model: "claude",
-              reasoningEffort: "low",
-              reasoningEffortName: "Low",
-            },
-            { type: "done" },
-          ),
-        ),
-      );
-    },
-    now: () => 0,
-    selection: () => choice,
-  });
-
-  const record = store.ask("s1", "q");
-  await flush();
-  assert.equal(seen[0].body.provider, "q");
-  assert.equal(seen[0].body.model, "claude");
-  assert.equal(seen[0].body.reasoningEffort, "low");
-  assert.deepEqual(store.find(record.id).choice, { provider: "q", model: "claude", effort: "low" });
-  // The effective values come from the host, not from the captured choice.
-  assert.equal(store.find(record.id).provider, "q");
-  assert.equal(store.find(record.id).effortName, "Low");
-
-  // The setting changed after the first ask, so the retry follows it: no pinned
-  // model and only a level. The record's captured values move with the request.
-  choice = { provider: "", model: "", effort: "max" };
-  assert.equal(store.regenerate("s1", record.id), true);
-  await flush();
-  assert.equal("provider" in seen[1].body, false);
-  assert.equal("model" in seen[1].body, false);
-  assert.equal(seen[1].body.reasoningEffort, "max");
-  assert.deepEqual(store.find(record.id).choice, { provider: "", model: "", effort: "max" });
-  // The status line still shows what the host ran, not what the setting asked.
-  assert.equal(store.find(record.id).provider, "q");
-  assert.equal(store.find(record.id).effortName, "Low");
-
-  // The next question follows the same new setting.
-  assert.notEqual(store.ask("s1", "q2"), null);
-  await flush();
-  assert.equal("provider" in seen[2].body, false);
-  assert.equal("model" in seen[2].body, false);
-  assert.equal(seen[2].body.reasoningEffort, "max");
-});
-
-test("the start event names the model and level the host actually used", async () => {
-  const streams = [
-    heldStream(
-      sse(
-        {
-          type: "start",
-          atSeq: 0,
-          provider: "q",
-          model: "claude",
-          reasoningEffort: "off",
-          reasoningEffortName: "Off",
-        },
-        { type: "done" },
-      ),
-    ),
-    heldStream(
-      sse(
-        { type: "start", atSeq: 0, provider: "deepseek", model: "flash" },
-        { type: "done" },
-      ),
-    ),
-  ];
-  const store = createAskStore({
-    request: async () => responseOf(streams.shift()),
-    now: () => 0,
-  });
-
-  const record = store.ask("s1", "q");
-  await flush();
-  const first = store.find(record.id);
-  assert.equal(first.provider, "q");
-  assert.equal(first.model, "claude");
-  assert.equal(first.effort, "off");
-  assert.equal(first.effortName, "Off");
-
-  // A second start without a level must clear the old badge, not keep it.
-  assert.equal(store.regenerate("s1", record.id), true);
-  await flush();
-  const second = store.find(record.id);
-  assert.equal(second.provider, "deepseek");
-  assert.equal(second.model, "flash");
-  assert.equal(second.effort, "");
-  assert.equal(second.effortName, "");
-});
-
-test("streamed text is kept on every chunk while notifications are throttled", async () => {
-  let clock = 0;
-  const store = createAskStore({
-    request: async () => {
-      const blocks = sse(
-        { type: "start", atSeq: 0 },
-        { type: "delta", text: "a" },
-        { type: "delta", text: "b" },
-        { type: "delta", text: "c" },
-        { type: "done" },
-      );
-      let index = 0;
-      const body = {
-        getReader: () => ({
-          read: async () => {
-            clock += 10;
-            if (index >= blocks.length) return new Promise(() => {});
-            return { value: new TextEncoder().encode(blocks[index++]), done: false };
+  async function request(path, init = {}) {
+    const method = init.method ?? "GET";
+    state.calls.push({ path, method, body: init.body });
+    if (method === "POST") {
+      const body = init.body === undefined ? {} : JSON.parse(init.body);
+      if (path === ASK_PATH) {
+        if (state.askStatus !== 200) return response(state.askStatus, { error: state.askError });
+        const created = record(body.recordId, {
+          sessionId: body.sessionId,
+          question: body.question,
+          includeAttachments: body.includeAttachments,
+          choice: {
+            provider: body.provider ?? "",
+            model: body.model ?? "",
+            effort: body.reasoningEffort,
           },
-        }),
-      };
-      return responseOf(body);
-    },
-    now: () => clock,
-  });
-
-  let notifications = 0;
-  store.subscribe(() => {
-    notifications += 1;
-  });
-
-  const record = store.ask("s1", "q");
-  await flush();
-
-  // 1 ask + 1 start + 1 first delta + 1 done; the two later deltas are folded.
-  assert.equal(notifications, 4);
-  assert.equal(store.find(record.id).answer, "abc");
-});
-
-test("fork posts the question, visible answer, prefix, and no background", async () => {
-  const seen = [];
-  const store = createAskStore({
-    request: async (path, body) => {
-      seen.push({ path, body });
-      if (path === FORK_PATH) {
-        return { ok: true, status: 200, json: async () => ({ sessionId: "child" }) };
+          answer: "",
+          status: "running",
+          atSeq: 4,
+        });
+        state.records.set(created.id, created);
+        return response(200, { record: created });
       }
-      return responseOf(
-        heldStream(
-          sse(
-            { type: "start", atSeq: 4, model: "m" },
-            { type: "reasoning", text: "thinking" },
-            { type: "delta", text: "hi" },
-            { type: "done" },
-          ),
-        ),
-      );
-    },
-    now: () => 0,
-  });
-
-  const record = store.ask("s1", "why?", "background");
-  await flush();
-  assert.equal(canFork(store.find(record.id)), true);
-  assert.equal(store.find(record.id).reasoning, "thinking");
-  // The pending-interaction text is request input, not record state.
-  assert.equal("context" in store.find(record.id), false);
-
-  const child = await store.fork("s1", record.id);
-  assert.equal(child, "child");
-  assert.equal(seen[1].path, FORK_PATH);
-  // Reasoning is a process, not part of the exchange the new session keeps,
-  // and the pending card belongs to the screen the fork leaves behind.
-  assert.deepEqual(seen[1].body, {
-    sessionId: "s1",
-    question: "why?",
-    answer: "hi",
-    atSeq: 4,
-  });
-});
-
-test("fork refuses a record the user has nothing to continue from", async () => {
-  let requests = 0;
-  const store = createAskStore({
-    request: async (path) => {
-      requests += 1;
-      if (path === FORK_PATH) throw new Error("fork must not run");
-      return responseOf(heldStream(sse({ type: "start", atSeq: 2 })));
-    },
-    now: () => 0,
-  });
-
-  const record = store.ask("s1", "q");
-  await flush();
-  // No answer yet, so there is no exchange to append.
-  assert.equal(await store.fork("s1", record.id), null);
-  assert.equal(requests, 1);
-});
-
-test("a refused fork surfaces the host message", async () => {
-  const store = createAskStore({
-    request: async (path) => {
-      if (path === FORK_PATH) {
-        return {
-          ok: false,
-          status: 500,
-          json: async () => ({ error: "fork failed" }),
+      if (path === ASK_STOP_PATH) {
+        const current = state.records.get(body.id);
+        const stopped = { ...current, status: "aborted", finishedAt: 2000 };
+        state.records.set(stopped.id, stopped);
+        return response(200, { record: stopped });
+      }
+      if (path === ASK_REGENERATE_PATH) {
+        const current = state.records.get(body.id);
+        const reset = {
+          ...current,
+          answer: "",
+          reasoning: "",
+          usage: null,
+          error: null,
+          status: "running",
+          finishedAt: null,
         };
+        state.records.set(reset.id, reset);
+        return response(200, { record: reset });
       }
-      return responseOf(
-        heldStream(sse({ type: "start", atSeq: 0 }, { type: "delta", text: "hi" }, { type: "done" })),
-      );
-    },
-    now: () => 0,
-  });
-
-  const record = store.ask("s1", "q");
-  await flush();
-  await assert.rejects(() => store.fork("s1", record.id), /fork failed/);
-});
-
-test("dispose aborts the live request and drops every record", async () => {
-  let signal;
-  const store = createAskStore({
-    request: (path, body, received) => {
-      signal = received;
-      return new Promise(() => {});
-    },
-    now: () => 0,
-  });
-
-  const record = store.ask("s1", "q");
-  assert.equal(signal.aborted, false);
-  store.dispose();
-  assert.equal(signal.aborted, true);
-  assert.equal(signal.reason.message, UNLOADED_MESSAGE);
-  assert.equal(store.find(record.id), null);
-});
-
-test("a restored list over the byte cap is trimmed back into storage", () => {
-  const initial = [];
-  for (let index = 0; index < 21; index += 1) {
-    initial.push(
-      storedRecord({
-        id: `ask-${index + 1}`,
-        question: `question ${index}`,
-        startedAt: 1000 + index,
-      }),
-    );
+      if (path === ASK_CLEAR_PATH) {
+        state.records.clear();
+        return response(200, { ok: true });
+      }
+      if (path === ASK_USAGE_PATH) {
+        return response(200, { bytes: 12, count: state.records.size });
+      }
+      if (path === ASK_MIGRATE_PATH) {
+        for (const item of body.records) state.records.set(item.id, item);
+        return response(200, { records: body.records });
+      }
+      if (path === FORK_PATH) {
+        return response(200, { sessionId: "child" });
+      }
+      return response(404, { error: "unknown route" });
+    }
+    if (path.startsWith(ASK_RECORDS_PATH)) {
+      const sessionId = new URL(path, "http://127.0.0.1").searchParams.get("sessionId");
+      const records = [...state.records.values()].filter((item) => item.sessionId === sessionId);
+      const sessions = {};
+      for (const item of state.records.values()) {
+        if (item.status === "running") sessions[item.sessionId] = (sessions[item.sessionId] ?? 0) + 1;
+      }
+      return response(200, { records, counts: { global: state.records.size, sessions } });
+    }
+    return response(404, { error: "unknown route" });
   }
-  const storage = fakeRecordStorage(initial);
-  // A cap below the whole document forces the oldest records out on load.
-  const limit = weighAskRecords(initial.slice(0, 10)).bytes;
+
+  function openEvents(handler) {
+    state.emit = handler;
+    return {
+      close() {
+        state.closed = true;
+      },
+    };
+  }
+
+  return { state, request, openEvents };
+}
+
+function makeStore(host, options = {}) {
+  const cache = options.cache ?? fakeCache();
+  const legacy = options.legacy ?? fakeLegacy();
   const store = createAskStore({
-    request: async () => new Promise(() => {}),
-    now: () => 2000,
-    recordStorage: storage,
-    recordLimit: () => limit,
+    request: host.request,
+    openEvents: host.openEvents,
+    cache,
+    legacy,
+    now: options.now ?? (() => 1000),
+    translate: (key) => key,
+    includeAttachments: () => true,
+    selection: () => ({ provider: "", model: "", effort: "lowest" }),
+    caps: () => options.caps ?? { maxConcurrent: 10, maxPerSession: 3 },
+    recordLimit: () => options.recordLimit ?? 1024 * 1024,
+    newId: options.newId ?? (() => "ask-new"),
+    onActivity: options.onActivity,
   });
+  return { store, cache, legacy };
+}
 
-  assert.ok(store.entriesOf("s1").length < 21);
-  assert.equal(store.entriesOf("s1").length, storage.state.records.length);
-  assert.equal(store.find("ask-1"), null);
-});
+const tick = () => new Promise((resolve) => setImmediate(resolve));
 
-test("records survive a reload and keep their reasoning", async () => {
-  const storage = fakeRecordStorage();
-  const first = createAskStore({
-    request: async () =>
-      responseOf(
-        heldStream(
-          sse(
-            { type: "start", atSeq: 2, provider: "p", model: "m" },
-            { type: "reasoning", text: "think" },
-            { type: "delta", text: "hi" },
-            { type: "done" },
-          ),
-        ),
-      ),
-    now: () => 1000,
-    recordStorage: storage,
-  });
-
-  const record = first.ask("s1", "why?", "card");
-  await flush();
-  assert.equal(storage.state.saves > 0, true);
-  assert.equal(first.find(record.id).status, "done");
-
-  const second = createAskStore({
-    request: async () => new Promise(() => {}),
-    now: () => 2000,
-    recordStorage: storage,
-  });
-  const restored = second.entriesOf("s1");
-  assert.equal(restored.length, 1);
-  assert.equal(restored[0].question, "why?");
-  assert.equal(restored[0].answer, "hi");
-  assert.equal(restored[0].reasoning, "think");
-  assert.equal(restored[0].status, "done");
-  assert.equal(restored[0].provider, "p");
-  assert.equal(restored[0].atSeq, 2);
-  assert.equal(restored[0].includeAttachments, true);
-  assert.deepEqual(restored[0].choice, { provider: "", model: "", effort: "lowest" });
-  // The pending card is request input, not record state.
-  assert.equal("context" in restored[0], false);
-
-  // The id counter continues instead of reusing ask-1.
-  const next = second.ask("s1", "again");
-  assert.equal(next.id, "ask-2");
-});
-
-test("a pagehide flush keeps the last streamed text for the next store", async () => {
-  const storage = fakeRecordStorage();
-  const window = fakeWindow();
-  const first = createAskStore({
-    request: async () =>
-      responseOf(
-        heldStream(
-          sse(
-            { type: "start", atSeq: 1 },
-            { type: "reasoning", text: "think" },
-            { type: "delta", text: "half" },
-          ),
-        ),
-      ),
-    now: () => 0,
-    recordStorage: storage,
-    eventTarget: window,
-  });
-
-  const record = first.ask("s1", "q");
-  await flush();
-  assert.equal(first.find(record.id).status, "running");
-  // The frozen clock keeps the throttled write at the ask; the pagehide flush
-  // is what lands the text the user can still see.
-  assert.equal(storage.state.records[0].answer, "");
-  window.dispatchEvent(new Event("pagehide"));
-  assert.equal(storage.state.records[0].answer, "half");
-  assert.equal(storage.state.records[0].reasoning, "think");
-
-  first.dispose();
-  const second = createAskStore({
-    request: async () => new Promise(() => {}),
-    now: () => 1000,
-    recordStorage: storage,
-  });
-  const restored = second.find(record.id);
-  assert.equal(restored.status, "aborted");
-  assert.equal(restored.answer, "half");
-  assert.equal(restored.reasoning, "think");
-  second.dispose();
-});
-
-test("the byte cap drops the oldest record on the next write", async () => {
-  const storage = fakeRecordStorage();
-  let limit = 0;
-  let clock = 0;
-  const store = createAskStore({
-    request: async () => responseOf(heldStream(sse({ type: "done" }))),
-    now: () => clock,
-    recordStorage: storage,
-    recordLimit: () => limit,
-  });
-
-  const first = store.ask("s1", "first");
-  await flush();
-  assert.equal(store.find(first.id).status, "done");
-  limit = weighAskRecords([store.find(first.id)]).bytes + 60;
-
-  clock = 1000;
-  const second = store.ask("s1", "second");
-  await flush();
-  assert.deepEqual(
-    store.entriesOf("s1").map((record) => record.id),
-    [second.id],
-  );
-  assert.deepEqual(
-    storage.state.records.map((record) => record.id),
-    [second.id],
-  );
-});
-
-test("regenerating sends the context it is given, not the first attempt's", async () => {
-  const seen = [];
-  const store = createAskStore({
-    request: async (path, body) => {
-      seen.push(body);
-      return responseOf(heldStream(sse({ type: "done" })));
-    },
-    now: () => 0,
-  });
-
-  const record = store.ask("s1", "q", "first card");
-  await flush();
-  assert.equal(seen[0].context, "first card");
-
-  store.regenerate("s1", record.id, "second card");
-  await flush();
-  assert.equal(seen[1].context, "second card");
-
-  // No card on screen means no context field at all.
-  store.regenerate("s1", record.id, "");
-  await flush();
-  assert.equal("context" in seen[2], false);
-});
-
-test("clearing drops the live list and the stored document", async () => {
-  const storage = fakeRecordStorage();
-  let signal;
-  const store = createAskStore({
-    request: (path, body, received) => {
-      signal = received;
-      return new Promise(() => {});
-    },
-    now: () => 0,
-    recordStorage: storage,
-  });
-
-  store.ask("s1", "q");
-  await flush();
+test("asking posts the host request and shows the row before the answer arrives", async () => {
+  const host = fakeHost();
+  const { store, cache } = makeStore(host);
+  const created = store.ask("s1", " why? ", "card");
+  assert.equal(created.id, "ask-new");
+  assert.equal(created.status, "running");
   assert.equal(store.entriesOf("s1").length, 1);
-  store.clearRecords();
-  assert.equal(signal.aborted, true);
-  assert.equal(store.entriesOf("s1").length, 0);
-  assert.equal(storage.state.clears, 1);
-  assert.deepEqual(storage.state.records, []);
+  assert.equal(cache.state.records.length, 1);
+
+  await tick();
+  const call = host.state.calls.find((item) => item.path === ASK_PATH);
+  assert.ok(call !== undefined);
+  const body = JSON.parse(call.body);
+  assert.equal(body.recordId, "ask-new");
+  assert.equal(body.sessionId, "s1");
+  assert.equal(body.question, "why?");
+  assert.equal(body.context, "card");
+  assert.equal(body.maxConcurrent, 10);
+  assert.equal(body.maxPerSession, 3);
+  assert.equal(host.state.records.get("ask-new").status, "running");
+  store.dispose();
 });
 
-test("dispose writes the last state before dropping memory", async () => {
-  const storage = fakeRecordStorage();
-  let signal;
-  const store = createAskStore({
-    request: (path, body, received) => {
-      signal = received;
-      return new Promise(() => {});
-    },
-    now: () => 0,
-    recordStorage: storage,
-  });
+test("the host snapshot and deltas update the cached record", async () => {
+  const host = fakeHost();
+  const { store } = makeStore(host);
+  const created = store.ask("s1", "why?");
+  await tick();
 
-  const record = store.ask("s1", "q");
-  const savesBefore = storage.state.saves;
+  host.state.emit({ type: ASK_EVENTS.delta, id: created.id, text: "because" });
+  host.state.emit({ type: ASK_EVENTS.reasoning, id: created.id, text: "thinking" });
+  assert.equal(store.find(created.id).answer, "because");
+  assert.equal(store.find(created.id).reasoning, "thinking");
+
+  host.state.emit({
+    type: ASK_EVENTS.record,
+    record: { ...store.find(created.id), status: "done", finishedAt: 2000 },
+  });
+  assert.equal(store.find(created.id).status, "done");
   store.dispose();
-  assert.equal(signal.aborted, true);
-  assert.equal(storage.state.saves > savesBefore, true);
-  assert.equal(storage.state.records.length, 1);
-  assert.equal(storage.state.records[0].status, "running");
-  assert.equal(store.find(record.id), null);
+});
+
+test("a reconnect settles cached running rows the host no longer owns", () => {
+  const host = fakeHost();
+  const cache = fakeCache([record("ask-old", { status: "running" })]);
+  const { store } = makeStore(host, { cache });
+  host.state.emit({
+    type: ASK_EVENTS.hello,
+    runningIds: [],
+    counts: { global: 0, sessions: {} },
+  });
+  assert.equal(store.find("ask-old").status, "aborted");
+  assert.ok(Number.isFinite(store.find("ask-old").finishedAt));
+  store.dispose();
+});
+
+test("the concurrency caps disable asking", () => {
+  const host = fakeHost();
+  const { store } = makeStore(host, { caps: { maxConcurrent: 1, maxPerSession: 3 } });
+  assert.equal(store.canAsk("s1"), true);
+  store.ask("s1", "one");
+  assert.equal(store.canAsk("s1"), false);
+  assert.equal(store.ask("s1", "two"), null);
+  store.dispose();
+});
+
+test("the per-session cap is independent from the global one", () => {
+  const host = fakeHost();
+  const { store } = makeStore(host, { caps: { maxConcurrent: 10, maxPerSession: 1 } });
+  store.ask("s1", "one");
+  assert.equal(store.canAsk("s1"), false);
+  assert.equal(store.canAsk("s2"), true);
+  store.dispose();
+});
+
+test("stopping posts the record id and keeps the aborted answer", async () => {
+  const host = fakeHost();
+  const { store } = makeStore(host);
+  const created = store.ask("s1", "why?");
+  await tick();
+  host.state.records.set(created.id, { ...created, answer: "part", status: "running" });
+  const ok = await store.stop("s1", created.id);
+  assert.equal(ok, true);
+  assert.equal(store.find(created.id).status, "aborted");
+  const call = host.state.calls.find((item) => item.path === ASK_STOP_PATH);
+  assert.deepEqual(JSON.parse(call.body), { id: created.id });
+  store.dispose();
+});
+
+test("regenerating clears the record through the host", async () => {
+  const host = fakeHost();
+  const { store } = makeStore(host);
+  const created = store.ask("s1", "why?");
+  await tick();
+  host.state.records.set(created.id, {
+    ...created,
+    answer: "old",
+    reasoning: "old thought",
+    status: "done",
+    finishedAt: 1500,
+  });
+  host.state.emit({ type: ASK_EVENTS.record, record: host.state.records.get(created.id) });
+  await store.regenerate("s1", created.id, "");
+  const reset = store.find(created.id);
+  assert.equal(reset.status, "running");
+  assert.equal(reset.answer, "");
+  assert.equal(reset.reasoning, "");
+  assert.equal(reset.finishedAt, null);
+  store.dispose();
+});
+
+test("fork names the record and returns the child session", async () => {
+  const host = fakeHost();
+  const { store } = makeStore(host);
+  const created = store.ask("s1", "why?");
+  await tick();
+  const child = await store.fork("s1", created.id);
+  assert.equal(child, "child");
+  const call = host.state.calls.find((item) => item.path === FORK_PATH);
+  assert.deepEqual(JSON.parse(call.body), { sessionId: "s1", recordId: created.id });
+  store.dispose();
+});
+
+test("refreshing merges the host list and drops records it no longer has", async () => {
+  const host = fakeHost();
+  const cache = fakeCache([record("gone", { status: "done", sessionId: "s1" })]);
+  const { store } = makeStore(host, { cache });
+  host.state.records.set("kept", record("kept", { sessionId: "s1", status: "done" }));
+  await store.refresh("s1");
+  assert.equal(store.find("gone"), null);
+  assert.equal(store.find("kept").status, "done");
+  store.dispose();
+});
+
+test("a refreshed running row the host does not list is marked stopped", async () => {
+  const host = fakeHost();
+  const cache = fakeCache([record("ghost", { status: "running", sessionId: "s1" })]);
+  const { store } = makeStore(host, { cache });
+  await store.refresh("s1");
+  assert.equal(store.find("ghost").status, "aborted");
+  store.dispose();
+});
+
+test("usage asks the host with the configured cap", async () => {
+  const host = fakeHost();
+  const { store } = makeStore(host);
+  const used = await store.usage();
+  assert.deepEqual(used, { bytes: 12, count: 0 });
+  const call = host.state.calls.find((item) => item.path === ASK_USAGE_PATH);
+  assert.equal(JSON.parse(call.body).recordLimitBytes, 1024 * 1024);
+  store.dispose();
+});
+
+test("clearing deletes the host records and the cache", async () => {
+  const host = fakeHost();
+  const { store, cache } = makeStore(host);
+  store.ask("s1", "why?");
+  await tick();
+  await store.clearRecords();
+  assert.deepEqual(store.records(), []);
+  assert.equal(cache.state.clears, 1);
+  store.dispose();
+});
+
+test("a cleared event empties the cache without a request", () => {
+  const host = fakeHost();
+  const cache = fakeCache([record("ask-1", { status: "done" })]);
+  const { store } = makeStore(host, { cache });
+  host.state.emit({ type: ASK_EVENTS.cleared });
+  assert.deepEqual(store.records(), []);
+  assert.equal(cache.state.clears, 1);
+  store.dispose();
+});
+
+test("the retired browser document is migrated once and then removed", async () => {
+  const host = fakeHost();
+  const legacy = fakeLegacy([record("ask-7", { question: "old", status: "aborted" })]);
+  const { store } = makeStore(host, { legacy });
+  await store.migrateLegacy();
+  const call = host.state.calls.find((item) => item.path === ASK_MIGRATE_PATH);
+  assert.ok(call !== undefined);
+  const body = JSON.parse(call.body);
+  assert.equal(body.records.length, 1);
+  assert.match(body.sourceId, /^legacy-/u);
+  assert.equal(legacy.state.clears, 1);
+  assert.equal(store.find("ask-7").question, "old");
+  await store.migrateLegacy();
+  assert.equal(
+    host.state.calls.filter((item) => item.path === ASK_MIGRATE_PATH).length,
+    1,
+  );
+  store.dispose();
+});
+
+test("a refused ask marks the optimistic row with the host text", async () => {
+  const host = fakeHost();
+  host.state.askStatus = 409;
+  host.state.askError = "the side-question concurrency limit was reached";
+  const { store } = makeStore(host);
+  const created = store.ask("s1", "why?");
+  await tick();
+  const failed = store.find(created.id);
+  assert.equal(failed.status, "error");
+  assert.match(failed.error, /concurrency limit/u);
+  store.dispose();
+});
+
+test("dispose closes the channel and leaves the host records alone", async () => {
+  const host = fakeHost();
+  const { store, cache } = makeStore(host);
+  store.ask("s1", "why?");
+  await tick();
+  store.dispose();
+  assert.equal(host.state.closed, true);
+  assert.equal(cache.state.saves > 0, true);
+  assert.equal(
+    host.state.calls.some((item) => item.path === ASK_STOP_PATH),
+    false,
+  );
+});
+
+test("the activity snapshot reports running counts and the last settle", async () => {
+  const activities = [];
+  const host = fakeHost();
+  const { store } = makeStore(host, { onActivity: (value) => activities.push(value) });
+  const created = store.ask("s1", "why?");
+  await tick();
+  assert.deepEqual(activities.at(-1).sessions, { s1: 1 });
+  host.state.emit({
+    type: ASK_EVENTS.record,
+    record: { ...store.find(created.id), status: "done", finishedAt: 2000 },
+  });
+  const last = activities.at(-1);
+  assert.deepEqual(last.sessions, {});
+  assert.equal(last.settled.id, created.id);
+  assert.equal(last.settled.status, "done");
+  store.dispose();
 });

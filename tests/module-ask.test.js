@@ -70,16 +70,31 @@ function record(id, overrides = {}) {
 }
 
 /** Minimal store double: the view only reads records and calls a few actions. */
-function fakeStore(initial = []) {
+function fakeStore(initial = [], options = {}) {
   const records = new Map(initial.map((item) => [item.id, item]));
   const store = {
     calls: [],
     aborted: [],
     stopped: [],
     regenerated: [],
+    asked: [],
     records,
     subscribe() {
       return () => {};
+    },
+    ensureSession(sessionId) {
+      store.asked.push(sessionId);
+    },
+    runningCount(sessionId) {
+      return [...records.values()].filter(
+        (item) => item.sessionId === sessionId && item.status === "running",
+      ).length;
+    },
+    canAsk() {
+      return options.canAsk !== false;
+    },
+    caps() {
+      return options.caps ?? { maxConcurrent: 10, maxPerSession: 3 };
     },
     entriesOf(sessionId) {
       return [...records.values()].filter((item) => item.sessionId === sessionId);
@@ -410,18 +425,29 @@ test("records list newest first, each with its state", () => {
   assert.equal(done.rows[0].badge, null);
 });
 
-test("a running record disables the ask row and explains itself", () => {
+test("a running record keeps the ask row available below the cap", () => {
   const store = fakeStore([record("r1", { question: "old", status: "running" })]);
   const { view } = askViewOf({ store });
   const panel = panelOf();
 
   const typed = view.view({ text: "new" }, panel);
   assert.equal(typed.rows[0].key, "a:q");
-  assert.equal(typed.rows[0].run, undefined);
+  assert.equal(typeof typed.rows[0].run, "function");
   assert.equal(typed.rows[0].meta[0].text, "askBusy");
 
   const empty = view.view({ text: "" }, panel);
-  assert.equal(empty.note, "askRunningNote");
+  assert.equal(empty.note, "askRunningNote:1");
+});
+
+test("the ask row is disabled and names the limit at the concurrency cap", () => {
+  const store = fakeStore([record("r1", { question: "old", status: "running" })], {
+    canAsk: false,
+  });
+  const { view } = askViewOf({ store });
+  const typed = view.view({ text: "new" }, panelOf());
+  assert.equal(typed.rows[0].key, "a:q");
+  assert.equal(typed.rows[0].run, undefined);
+  assert.equal(typed.rows[0].meta[0].text, "askAtCap");
 });
 
 test("a history row opens the detail, and back restores the list", () => {
@@ -535,15 +561,14 @@ test("the detail keydown routes letters and reads the live record", () => {
   }
 });
 
-test("the view remembers the last session so closing can abort it", () => {
+test("the view asks the store for the session it shows", () => {
   const store = fakeStore();
   const { view } = askViewOf({ store });
-  assert.equal(view.getSessionId(), null);
   view.view({ text: "" }, panelOf({ currentSessionId: "s9" }));
-  assert.equal(view.getSessionId(), "s9");
-  // A panel without a session must not erase the one that was shown.
+  assert.deepEqual(store.asked, ["s9"]);
+  // A panel without a session must not ask for an empty one.
   view.view({ text: "" }, panelOf({ currentSessionId: null }));
-  assert.equal(view.getSessionId(), "s9");
+  assert.deepEqual(store.asked, ["s9"]);
 });
 
 // Copy and fork feedback.

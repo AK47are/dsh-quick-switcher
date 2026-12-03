@@ -13,6 +13,10 @@ import {
 } from "./models.js";
 import { Picker } from "./picker.js";
 import {
+  ASK_MAX_CONCURRENT_DEFAULT,
+  ASK_MAX_CONCURRENT_LIMIT,
+  ASK_MAX_PER_SESSION_DEFAULT,
+  ASK_MAX_PER_SESSION_LIMIT,
   ASK_RECORD_LIMIT_DEFAULT_BYTES,
   ASK_RECORD_LIMIT_MAX_BYTES,
   askRecordLimitBytesOfMegabytes,
@@ -20,7 +24,6 @@ import {
   projectAskRecordCount,
   readAskRecordLimit,
   referenceAskRecordWeigh,
-  trimAskRecordsToLimit,
   weighAskRecords,
 } from "./storage.js";
 
@@ -379,17 +382,47 @@ function RecordLimitControl({ store, value, set, t }) {
   const limit = readAskRecordLimit(value);
   const [text, setText] = React.useState(() => limitTextOf(limit));
   const [isInvalid, setIsInvalid] = React.useState(false);
-  const [, setRevision] = React.useState(0);
+  const [hostUsage, setHostUsage] = React.useState(null);
   const [confirming, setConfirming] = React.useState(false);
   // The value this input last wrote. A change equal to it came from this
   // control, so syncing the text back would fight the caret while typing.
   const emitted = React.useRef(limit);
   const timerRef = React.useRef(0);
 
+  const refreshUsage = React.useCallback(() => {
+    if (store === null || typeof store.usage !== "function") return;
+    store
+      .usage()
+      .then((next) => {
+        if (next !== null && next !== undefined) setHostUsage(next);
+      })
+      .catch((error) => {
+        console.error("[dsh-quick-switcher] side question usage read failed", error);
+      });
+  }, [store]);
+
+  React.useEffect(() => {
+    refreshUsage();
+  }, [refreshUsage]);
+
+  // Structural changes (create, settle, clear, reconcile) change the host
+  // readout; streaming deltas do not. A short debounce keeps a busy session from
+  // turning the readout into a request per chunk.
   React.useEffect(() => {
     if (store === null || typeof store.subscribe !== "function") return undefined;
-    return store.subscribe(() => setRevision((current) => current + 1));
-  }, [store]);
+    let timer = 0;
+    const unsubscribe = store.subscribe(() => {
+      if (timer !== 0) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = 0;
+        refreshUsage();
+      }, 500);
+    });
+    return () => {
+      unsubscribe();
+      if (timer !== 0) clearTimeout(timer);
+    };
+  }, [store, refreshUsage]);
 
   React.useEffect(() => {
     if (value === emitted.current) return;
@@ -406,11 +439,11 @@ function RecordLimitControl({ store, value, set, t }) {
     [],
   );
 
-  const records = typeof store?.records === "function" ? store.records() : [];
-  const stats = weighAskRecords(records);
+  const cacheStats = weighAskRecords(
+    typeof store?.records === "function" ? store.records() : [],
+  );
+  const stats = hostUsage !== null ? hostUsage : cacheStats;
   const projected = projectAskRecordCount(stats, limit);
-  const limited = limit > 0 ? trimAskRecordsToLimit(records, limit) : null;
-  const overflow = limited === null ? 0 : stats.count - limited.length;
   const percent = limit > 0 ? Math.min(100, (stats.bytes / limit) * 100) : 0;
 
   // Three lines at most: what is used, the bar, and what still fits. A fresh
@@ -483,7 +516,11 @@ function RecordLimitControl({ store, value, set, t }) {
       return;
     }
     disarm();
-    if (typeof store?.clearRecords === "function") store.clearRecords();
+    if (typeof store?.clearRecords === "function") {
+      store.clearRecords().catch((error) => {
+        console.error("[dsh-quick-switcher] side question clear failed", error);
+      });
+    }
   }
 
   return h(
@@ -548,9 +585,6 @@ function RecordLimitControl({ store, value, set, t }) {
       stats.count === 0
         ? h("div", { className: "dqs-ask-estimate" }, t("settingsRecordNoData"))
         : null,
-      overflow > 0
-        ? h("div", { className: "dqs-ask-over" }, t("settingsRecordOver", { count: overflow }))
-        : null,
       h(
         "div",
         { className: "dqs-ask-recordActions" },
@@ -603,6 +637,28 @@ export function createAskSettings(api, store) {
       descriptionKey: "settingsEffortDescription",
       hintKey: "settingsEffortHint",
       render: (props) => h(EffortControl, { ...props, loader, readModel }),
+    },
+    concurrencyGlobalField: {
+      id: "maxConcurrent",
+      type: "number",
+      default: ASK_MAX_CONCURRENT_DEFAULT,
+      min: 1,
+      max: ASK_MAX_CONCURRENT_LIMIT,
+      step: 1,
+      labelKey: "settingsConcurrencyGlobal",
+      descriptionKey: "settingsConcurrencyDescription",
+      hintKey: "settingsConcurrencyHint",
+    },
+    concurrencySessionField: {
+      id: "maxPerSession",
+      type: "number",
+      default: ASK_MAX_PER_SESSION_DEFAULT,
+      min: 1,
+      max: ASK_MAX_PER_SESSION_LIMIT,
+      step: 1,
+      labelKey: "settingsConcurrencySession",
+      descriptionKey: "settingsConcurrencyDescription",
+      hintKey: "settingsConcurrencyHint",
     },
     recordLimitField: {
       id: "recordLimit",

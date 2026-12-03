@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { apply } from "../index.js";
 
@@ -41,6 +44,8 @@ function createContext({ agent, llm, sessionController } = {}) {
   const agents = new Map();
   const listeners = new Map();
   const cleanups = [];
+  const emitted = [];
+  const home = mkdtempSync(join(tmpdir(), "dqs-ask-"));
   if (agent !== undefined) agents.set(agent.session.id, agent);
   const ctx = {
     effect(fn) {
@@ -52,6 +57,13 @@ function createContext({ agent, llm, sessionController } = {}) {
       set.add(listener);
       listeners.set(name, set);
       return () => set.delete(listener);
+    },
+    get(name) {
+      if (name === "dshHomePath") return (...segments) => join(home, ...segments);
+      return undefined;
+    },
+    emit(name, payload) {
+      emitted.push({ name, payload });
     },
     webServer: {
       register({ path, handler }) {
@@ -66,7 +78,7 @@ function createContext({ agent, llm, sessionController } = {}) {
   const emit = (name, payload) => {
     for (const listener of [...(listeners.get(name) ?? [])]) listener(payload);
   };
-  return { ctx, routes, agents, emit, cleanups, listeners };
+  return { ctx, routes, agents, emit, cleanups, listeners, emitted, home };
 }
 
 function createRequest({ method = "POST", headers = {} } = {}) {
@@ -118,8 +130,70 @@ function eventsOf(response) {
   return response.chunks
     .join("")
     .split("\n\n")
-    .filter((block) => block !== "")
+    .filter((block) => block !== "" && !block.startsWith(":"))
     .map((block) => JSON.parse(block.slice(5)));
+}
+
+/** The JSON body a route sent through `sendJson`. */
+function bodyOf(response) {
+  return JSON.parse(response.chunks.join(""));
+}
+
+function getRequest(url) {
+  const request = createRequest({ method: "GET" });
+  request.url = url;
+  return request;
+}
+
+/** Read the records route for one session. */
+async function recordsOf(routes, sessionId = "s1") {
+  const handler = routes.get("/dsh-quick-switcher/ask/records");
+  const request = getRequest(
+    `/dsh-quick-switcher/ask/records?sessionId=${encodeURIComponent(sessionId)}`,
+  );
+  const response = createResponse();
+  await handler(request, response);
+  return bodyOf(response);
+}
+
+/** Poll until a host task settles, or return the running record at the deadline. */
+async function waitForRecord(routes, id, { sessionId = "s1", timeoutMs = 2000 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const payload = await recordsOf(routes, sessionId);
+    const record = (payload.records ?? []).find((item) => item.id === id);
+    if (record !== undefined && record.status !== "running") return record;
+    if (Date.now() >= deadline) return record ?? null;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+/** Poll the channel until one event matches, or return null at the deadline. */
+async function waitForEvent(response, predicate, { timeoutMs = 2000 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const match = eventsOf(response).find(predicate);
+    if (match !== undefined) return match;
+    if (Date.now() >= deadline) return null;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+/** Post one question and wait for its host task to settle. */
+async function askAndWait(routes, body = {}) {
+  const handler = routes.get("/dsh-quick-switcher/ask");
+  const response = await post(handler, {
+    sessionId: "s1",
+    question: "why?",
+    recordId: `ask-test-${Math.random().toString(36).slice(2, 10)}`,
+    ...body,
+  });
+  const record = bodyOf(response).record;
+  if (record === undefined) return { response, record: undefined };
+  return {
+    response,
+    record: await waitForRecord(routes, record.id, { sessionId: record.sessionId }),
+  };
 }
 
 function textOfMessage(message) {
@@ -211,7 +285,7 @@ function liveFrame(agent, emit, frame) {
   emit("agent/assistant-stream", { agent, frame });
 }
 
-test("the ask route streams start, deltas, usage, finish, and done", async () => {
+test("the ask route creates a record and the channel carries its answer", async () => {
   async function* stream() {
     yield { type: "text-delta", text: "side " };
     yield { type: "text-delta", text: "answer" };
@@ -223,25 +297,42 @@ test("the ask route streams start, deltas, usage, finish, and done", async () =>
     llm: { stream: () => stream() },
   });
   apply(ctx);
-  const handler = routes.get("/dsh-quick-switcher/ask");
-  assert.equal(typeof handler, "function");
+  const eventsHandler = routes.get("/dsh-quick-switcher/ask/events");
+  const eventsResponse = createResponse();
+  await eventsHandler(getRequest("/dsh-quick-switcher/ask/events"), eventsResponse);
 
-  const response = await post(handler, { sessionId: "s1", question: "  why?  " });
-  assert.equal(response.status, 200);
-  assert.equal(response.headers["content-type"], "text/event-stream; charset=utf-8");
+  const { response, record } = await askAndWait(routes, {
+    question: "  why?  ",
+    recordId: "ask-events",
+  });
+  assert.equal(response.status, 200, JSON.stringify(bodyOf(response)));
+  assert.equal(record.status, "done");
+  assert.equal(record.question, "why?");
+  assert.equal(record.answer, "side answer");
+  assert.equal(record.provider, "p");
+  assert.equal(record.model, "m");
+  assert.equal(record.atSeq, 4);
+  assert.deepEqual(record.usage, { inputTokens: 3, outputTokens: 4 });
 
-  const events = eventsOf(response);
+  // The settle broadcast follows the final record write; wait for it rather
+  // than assuming one timer is enough under a loaded test run.
+  const settle = await waitForEvent(
+    eventsResponse,
+    (event) => event.type === "record" && event.record?.status === "done",
+  );
+  assert.ok(settle !== null);
+  const events = eventsOf(eventsResponse);
   assert.deepEqual(
     events.map((event) => event.type),
-    ["start", "delta", "delta", "usage", "finish", "done"],
+    ["hello", "delta", "delta", "record", "record"],
   );
-  assert.equal(events[0].atSeq, 4);
-  assert.equal(events[0].model, "m");
+  assert.equal(events[0].counts.global, 0);
   assert.equal(events[1].text, "side ");
-  assert.equal(response.ended, true);
+  assert.equal(events.at(-1).record.status, "done");
+  assert.equal(events.at(-1).record.id, "ask-events");
 });
 
-test("the ask route forwards reasoning deltas with their own event", async () => {
+test("reasoning deltas land on the record and its own channel events", async () => {
   async function* stream() {
     yield { type: "reasoning-delta", text: "think " };
     yield { type: "reasoning-delta", text: "more" };
@@ -254,14 +345,14 @@ test("the ask route forwards reasoning deltas with their own event", async () =>
     llm: { stream: () => stream() },
   });
   apply(ctx);
-  const handler = routes.get("/dsh-quick-switcher/ask");
+  const eventsHandler = routes.get("/dsh-quick-switcher/ask/events");
+  const eventsResponse = createResponse();
+  await eventsHandler(getRequest("/dsh-quick-switcher/ask/events"), eventsResponse);
 
-  const response = await post(handler, { sessionId: "s1", question: "why" });
-  const events = eventsOf(response);
-  assert.deepEqual(
-    events.map((event) => event.type),
-    ["start", "reasoning", "reasoning", "delta", "finish", "done"],
-  );
+  const { record } = await askAndWait(routes, { question: "why" });
+  assert.equal(record.answer, "answer");
+  assert.equal(record.reasoning, "think more");
+  const events = eventsOf(eventsResponse);
   assert.deepEqual(
     events.filter((event) => event.type === "reasoning").map((event) => event.text),
     ["think ", "more"],
@@ -294,7 +385,7 @@ test("a question without a live session answers 404", async () => {
   assert.equal(response.status, 404);
 });
 
-test("one running question per session answers 409", async () => {
+test("the per-session concurrency cap answers 409", async () => {
   async function* stream() {
     await new Promise(() => {});
   }
@@ -306,15 +397,19 @@ test("one running question per session answers 409", async () => {
   const handler = routes.get("/dsh-quick-switcher/ask");
 
   // The first answer never settles, which keeps its session marked running.
-  const first = createRequest();
-  const firstResponse = createResponse();
-  handler(first, firstResponse);
-  first.emit("data", Buffer.from(JSON.stringify({ sessionId: "s1", question: "one" })));
-  first.emit("end");
-  await new Promise((resolve) => setImmediate(resolve));
-
-  const second = await post(handler, { sessionId: "s1", question: "two" });
+  const first = await post(handler, {
+    sessionId: "s1",
+    question: "one",
+    maxPerSession: 1,
+  });
+  assert.equal(first.status, 200);
+  const second = await post(handler, {
+    sessionId: "s1",
+    question: "two",
+    maxPerSession: 1,
+  });
   assert.equal(second.status, 409);
+  assert.match(bodyOf(second).error, /concurrency limit/u);
 });
 
 test("the snapshot keeps reasoning, tool calls, and tool results as text", async () => {
@@ -635,11 +730,11 @@ test("a pinned model runs with the lowest supported level", async () => {
   assert.equal(llm.requests[0].model, "claude");
   assert.equal(llm.requests[0].reasoningEffort, "high");
 
-  const start = eventsOf(response)[0];
-  assert.equal(start.provider, "q");
-  assert.equal(start.model, "claude");
-  assert.equal(start.reasoningEffort, "high");
-  assert.equal(start.reasoningEffortName, "High");
+  const record = bodyOf(response).record;
+  assert.equal(record.provider, "q");
+  assert.equal(record.model, "claude");
+  assert.equal(record.effort, "high");
+  assert.equal(record.effortName, "High");
 });
 
 test("the session level is not reused and an unsupported level floors down", async () => {
@@ -654,15 +749,20 @@ test("the session level is not reused and an unsupported level floors down", asy
   apply(ctx);
   const handler = routes.get("/dsh-quick-switcher/ask");
 
-  await post(handler, { sessionId: "s1", question: "one" });
+  const first = bodyOf(await post(handler, { sessionId: "s1", question: "one" })).record;
   assert.equal(llm.requests[0].reasoningEffort, "off");
+  assert.equal(first.effort, "off");
+  assert.equal(first.effortName, "Off");
 
-  await post(handler, { sessionId: "s1", question: "two", reasoningEffort: "xhigh" });
+  const second = bodyOf(
+    await post(handler, { sessionId: "s1", question: "two", reasoningEffort: "xhigh" }),
+  ).record;
   assert.equal(llm.requests[1].reasoningEffort, "high");
+  assert.equal(second.effort, "high");
 
-  const start = eventsOf(await post(handler, { sessionId: "s1", question: "three" }))[0];
-  assert.equal(start.reasoningEffort, "off");
-  assert.equal(start.reasoningEffortName, "Off");
+  const third = bodyOf(await post(handler, { sessionId: "s1", question: "three" })).record;
+  assert.equal(third.effort, "off");
+  assert.equal(third.effortName, "Off");
 });
 
 test("a model without reasoning gets no level", async () => {
@@ -682,7 +782,9 @@ test("a model without reasoning gets no level", async () => {
   });
   assert.equal(response.status, 200);
   assert.equal("reasoningEffort" in llm.requests[0], false);
-  assert.equal("reasoningEffort" in eventsOf(response)[0], false);
+  const record = bodyOf(response).record;
+  assert.equal(record.effort, "");
+  assert.equal(record.effortName, "");
 });
 
 test("a pinned model that is gone answers 409 and never calls the provider", async () => {
@@ -716,7 +818,7 @@ test("half a pinned model is a client error", async () => {
   assert.equal(llm.requests.length, 0);
 });
 
-test("an adapter failure becomes an error event, not an empty answer", async () => {
+test("an adapter failure becomes an error record, not an empty answer", async () => {
   const llm = modelLlm({
     models: { "p/m": deepseekInfo() },
     chunks: [
@@ -729,15 +831,9 @@ test("an adapter failure becomes an error event, not an empty answer", async () 
   const { ctx, routes } = createContext({ agent: createAgent(), llm });
   apply(ctx);
 
-  const response = await post(routes.get("/dsh-quick-switcher/ask"), {
-    sessionId: "s1",
-    question: "why?",
-  });
-  assert.deepEqual(
-    eventsOf(response).map((event) => event.type),
-    ["start", "finish", "error"],
-  );
-  assert.match(eventsOf(response).at(-1).message, /UNSUPPORTED_REASONING_EFFORT/u);
+  const { record } = await askAndWait(routes, { question: "why?" });
+  assert.equal(record.status, "error");
+  assert.match(record.error, /UNSUPPORTED_REASONING_EFFORT/u);
 });
 
 test("a pinned model's window bounds the snapshot", async () => {
@@ -779,7 +875,12 @@ test("the fork route records the exchange and returns the child id", async () =>
   };
   const { ctx, routes, agents } = createContext({
     agent: createAgent(),
-    llm: {},
+    llm: modelLlm({
+      chunks: [
+        { type: "text-delta", text: "because" },
+        { type: "finish", reason: { kind: "stop" } },
+      ],
+    }),
     sessionController: {
       async fork({ sessionId, atSeq }) {
         assert.equal(sessionId, "s1");
@@ -791,15 +892,14 @@ test("the fork route records the exchange and returns the child id", async () =>
   apply(ctx);
   agents.set("child", child);
 
+  const { record } = await askAndWait(routes, { question: "why?" });
   const response = await post(routes.get("/dsh-quick-switcher/fork"), {
     sessionId: "s1",
-    question: "why?",
-    answer: "because",
-    atSeq: 4,
+    recordId: record.id,
     context: "Pending interaction: approval",
   });
-  assert.equal(response.status, 200);
-  assert.deepEqual(JSON.parse(response.chunks.join("")), { sessionId: "child" });
+  assert.equal(response.status, 200, JSON.stringify(bodyOf(response)));
+  assert.deepEqual(bodyOf(response), { sessionId: "child" });
 
   assert.equal(appended.length, 1);
   assert.equal(appended[0].kind, "user/message");
@@ -813,12 +913,20 @@ test("the fork route records the exchange and returns the child id", async () =>
 });
 
 test("fork without a session controller answers 501", async () => {
-  const { ctx, routes } = createContext({ agent: createAgent(), llm: {} });
+  const { ctx, routes } = createContext({
+    agent: createAgent(),
+    llm: modelLlm({
+      chunks: [
+        { type: "text-delta", text: "because" },
+        { type: "finish", reason: { kind: "stop" } },
+      ],
+    }),
+  });
   apply(ctx);
+  const { record } = await askAndWait(routes, { question: "why?" });
   const response = await post(routes.get("/dsh-quick-switcher/fork"), {
     sessionId: "s1",
-    question: "why?",
-    answer: "because",
+    recordId: record.id,
   });
   assert.equal(response.status, 501);
 });

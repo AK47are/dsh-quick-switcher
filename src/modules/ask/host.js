@@ -1,35 +1,41 @@
 /**
  * Host half of the ask module.
  *
- * The Web client asks a side question over plain same-origin HTTP:
- * `/dsh-quick-switcher/ask` snapshots the model-visible conversation, streams a
- * model answer through Server-Sent Events, and never writes to the main
- * session. `/dsh-quick-switcher/fork` creates a new session from the
- * question-time prefix and records the side exchange there.
+ * A side question is a host-owned task, not a request-scoped stream: the route
+ * creates the record, starts the task, and returns; the answer is written to
+ * the record file and published on one shared event channel. Closing the panel
+ * or the browser window only detaches an observer, so the task keeps running.
  *
- * The snapshot no longer drops reasoning, tool calls, or tool results: they are
- * rendered as plain text so the side model sees the same evidence the main
- * agent saw, and a live block carries the step that is still streaming. The
- * live block comes from the agent's process-local frames, the same frames the
- * Web client's Trajectory tab folds; they are absent from `deriveMessages()`
- * until the step settles.
- *
- * The ask route accepts optional background text describing a pending approval
- * or question, because a text rendering of the session drops the card the user
- * is asking about. The client reads that card at request time and keeps no
- * copy, so the fork route receives only the question and the answer the user
- * actually read.
- *
- * Nothing here is command-registry based: a host command would append
- * `command/run` and `command/done` events and render a persistent command row,
- * which contradicts a side question that leaves no trace.
+ * The snapshot still carries the model-visible history, the tool activity, and
+ * the running turn's live block, and `/dsh-quick-switcher/fork` still writes the
+ * exchange into a new session as one user message.
  */
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { isSameOrigin, messageOf, readJsonBody, sendJson } from "../../core/host/http.js";
 import { defineHostModule } from "../../core/host/module.js";
 import { LOWEST_EFFORT, effortNameOf, floorEffort, lowestEffort } from "./models.js";
-import { ASK_EVENTS, ASK_PATH, FORK_PATH, UNLOADED_MESSAGE } from "./shared.js";
+import { createAskJobs } from "./jobs.js";
+import {
+  ASK_MAX_CONCURRENT_DEFAULT,
+  ASK_MAX_CONCURRENT_LIMIT,
+  ASK_MAX_PER_SESSION_DEFAULT,
+  ASK_MAX_PER_SESSION_LIMIT,
+  readAskConcurrency,
+  readAskRecordLimit,
+} from "./record.js";
+import { createAskRecords, isAskRecordId, newAskRecordId } from "./records.js";
+import {
+  ASK_CLEAR_PATH,
+  ASK_EVENTS_PATH,
+  ASK_MIGRATE_PATH,
+  ASK_PATH,
+  ASK_RECORDS_PATH,
+  ASK_REGENERATE_PATH,
+  ASK_STOP_PATH,
+  ASK_USAGE_PATH,
+  FORK_PATH,
+} from "./shared.js";
 
 const MAX_QUESTION_CHARS = 16384;
 const MAX_ANSWER_CHARS = 400000;
@@ -37,6 +43,7 @@ const MAX_CONTEXT_CHARS = 12000;
 const OUTPUT_TOKEN_RESERVE = 4096;
 const CHARS_PER_TOKEN = 2.5;
 const MAX_LIVE_CHARS = 1000000;
+const MAX_MIGRATED_RECORDS = 5000;
 const LIVE_STATE_OPEN = "<LIVE_SESSION_STATE>";
 const LIVE_STATE_CLOSE = "</LIVE_SESSION_STATE>";
 const LIVE_TEXT_OPEN = "[LIVE_SESSION_STATE_OPEN]";
@@ -50,8 +57,14 @@ const SIDE_QUESTION_PREAMBLE = [
 ].join("\n");
 
 export default defineHostModule("ask", (api) => {
-  const running = new Map();
   const live = createLiveState();
+  const records = createAskRecords({ get: api.get, log: api.log });
+  const jobs = createAskJobs({
+    records,
+    llm: api.llm,
+    log: api.log,
+    emitSettled: (summary) => api.emit?.("dsh-quick-switcher/ask-settled", summary),
+  });
   // The helpers below were written against the host context; the three
   // capabilities they read are the whole dependency, so the module passes a
   // narrow context rather than reaching for the plugin's whole ctx.
@@ -60,17 +73,31 @@ export default defineHostModule("ask", (api) => {
     llm: api.llm,
     sessionController: api.sessionController,
   };
+  const deps = { ctx, records, jobs, live };
 
   return {
     routes: [
+      { path: ASK_PATH, handler: (request, response) => askRoute(deps, request, response) },
       {
-        path: ASK_PATH,
-        handler: (request, response) => askRoute(ctx, running, live, request, response),
+        path: ASK_RECORDS_PATH,
+        handler: (request, response) => recordsRoute(deps, request, response),
       },
       {
-        path: FORK_PATH,
-        handler: (request, response) => forkRoute(ctx, request, response),
+        path: ASK_EVENTS_PATH,
+        handler: (request, response) => eventsRoute(deps, request, response),
       },
+      { path: ASK_STOP_PATH, handler: (request, response) => stopRoute(deps, request, response) },
+      {
+        path: ASK_REGENERATE_PATH,
+        handler: (request, response) => regenerateRoute(deps, request, response),
+      },
+      { path: ASK_CLEAR_PATH, handler: (request, response) => clearRoute(deps, request, response) },
+      { path: ASK_USAGE_PATH, handler: (request, response) => usageRoute(deps, request, response) },
+      {
+        path: ASK_MIGRATE_PATH,
+        handler: (request, response) => migrateRoute(deps, request, response),
+      },
+      { path: FORK_PATH, handler: (request, response) => forkRoute(deps, request, response) },
     ],
     listeners: [
       {
@@ -99,37 +126,93 @@ export default defineHostModule("ask", (api) => {
       },
     ],
     dispose() {
-      for (const controller of running.values()) {
-        controller.abort(new Error(UNLOADED_MESSAGE));
-      }
-      running.clear();
       live.clear();
+      // The final record writes must finish before the record store stops
+      // accepting them; the host process stays alive past this teardown.
+      void jobs
+        .dispose()
+        .catch((error) => api.log.error("[dsh-quick-switcher:ask] could not stop side questions", error))
+        .finally(() => records.dispose());
     },
   };
 });
-/**
- * Stream one side answer.
- *
- * The model choice is resolved first because a pinned model can fail loudly and
- * its context window sizes the snapshot budget. The snapshot itself is then read
- * in one synchronous step, so no main-turn event can land between the history
- * and the live block.
- */
-async function askRoute(ctx, running, live, request, response) {
-  if (request.method !== "POST") {
-    return sendJson(response, 405, { error: "POST required" }, { allow: "POST" });
-  }
-  if (!isSameOrigin(request)) {
-    return sendJson(response, 403, { error: "untrusted origin" });
-  }
+
+/** Reject a route called with the wrong method. */
+function requireMethod(request, response, method) {
+  if (request.method === method) return true;
+  sendJson(response, 405, { error: `${method} required` }, { allow: method });
+  return false;
+}
+
+/** Reject a route called from another origin. */
+function requireOrigin(request, response) {
+  if (isSameOrigin(request)) return true;
+  sendJson(response, 403, { error: "untrusted origin" });
+  return false;
+}
+
+/** Read one JSON object body; `undefined` means an error was already sent. */
+async function readObjectBody(request, response) {
   let body;
   try {
     body = await readJsonBody(request);
   } catch (error) {
-    return sendJson(response, httpStatusOf(error), { error: messageOf(error) });
+    sendJson(response, httpStatusOf(error), { error: messageOf(error) });
+    return undefined;
   }
+  if (body === null || typeof body !== "object" || Array.isArray(body)) {
+    sendJson(response, 400, { error: "a JSON object body is required" });
+    return undefined;
+  }
+  return body;
+}
+
+function readCaps(body) {
+  return {
+    maxConcurrent: readAskConcurrency(
+      body.maxConcurrent,
+      ASK_MAX_CONCURRENT_DEFAULT,
+      ASK_MAX_CONCURRENT_LIMIT,
+    ),
+    maxPerSession: readAskConcurrency(
+      body.maxPerSession,
+      ASK_MAX_PER_SESSION_DEFAULT,
+      ASK_MAX_PER_SESSION_LIMIT,
+    ),
+  };
+}
+
+function choiceOf(pinned, effort) {
+  return {
+    provider: pinned?.provider ?? "",
+    model: pinned?.model ?? "",
+    effort,
+  };
+}
+
+function concurrencyMessage(caps) {
+  return `the side-question concurrency limit was reached (global ${String(caps.maxConcurrent)}, per session ${String(caps.maxPerSession)})`;
+}
+
+function readRecordId(value) {
+  return typeof value === "string" && isAskRecordId(value) ? value : "";
+}
+
+/**
+ * Create one side question and start its host task.
+ *
+ * The record id comes from the client so the list row can appear before this
+ * request finishes. The record is written before the task starts, and the cap is
+ * checked again synchronously in `jobs.start`, which is the authoritative gate.
+ */
+async function askRoute({ ctx, records, jobs, live }, request, response) {
+  if (!requireMethod(request, response, "POST")) return;
+  if (!requireOrigin(request, response)) return;
+  const body = await readObjectBody(request, response);
+  if (body === undefined) return;
   const sessionId = typeof body.sessionId === "string" ? body.sessionId : "";
   const question = typeof body.question === "string" ? body.question.trim() : "";
+  const recordId = readRecordId(body.recordId) || newAskRecordId();
   if (sessionId === "" || question === "") {
     return sendJson(response, 400, { error: "sessionId and question are required" });
   }
@@ -137,37 +220,28 @@ async function askRoute(ctx, running, live, request, response) {
     return sendJson(response, 413, { error: "question is too long" });
   }
   const context = normalizeContext(body.context);
-  // Attachments are on by default: an older client that omits the field still
-  // gets the complete snapshot it used to get, and only an explicit false
-  // downgrades them to placeholders.
   const includeAttachments = body.includeAttachments !== false;
   const pinned = readPinnedModel(body);
   if (pinned.ok !== true) {
     return sendJson(response, 400, { error: "provider and model must be supplied together" });
   }
+  const effort = readRequestedEffort(body.reasoningEffort);
+  const caps = readCaps(body);
+  const limit = readAskRecordLimit(body.recordLimitBytes);
+  await records.whenReady();
+  if (records.has(recordId)) {
+    return sendJson(response, 409, { error: "that side-question record id already exists" });
+  }
   const agent = ctx.agents.get(sessionId);
   if (agent === undefined) {
     return sendJson(response, 404, { error: "session is not live" });
   }
-  if (running.has(sessionId)) {
-    return sendJson(response, 409, {
-      error: "a side question is already running in this session",
-    });
+  if (!jobs.canStart(sessionId, caps)) {
+    return sendJson(response, 409, { error: concurrencyMessage(caps) });
   }
-  const choice = await resolveCallChoice(ctx, {
-    pinned: pinned.choice,
-    agent,
-    effort: readRequestedEffort(body.reasoningEffort),
-  });
+  const choice = await resolveCallChoice(ctx, { pinned: pinned.choice, agent, effort });
   if (choice.ok !== true) {
     return sendJson(response, choice.status, { error: choice.error });
-  }
-  // The lookup above awaits, so the one-question rule is re-checked here and the
-  // slot is claimed in the same synchronous step as the check.
-  if (running.has(sessionId)) {
-    return sendJson(response, 409, {
-      error: "a side question is already running in this session",
-    });
   }
   const selection = choice.selection;
   let snapshot;
@@ -179,137 +253,246 @@ async function askRoute(ctx, running, live, request, response) {
   } catch (error) {
     return sendJson(response, snapshotStatusOf(error), { error: messageOf(error) });
   }
-
-  const controller = new AbortController();
-  running.set(sessionId, controller);
-  let finished = false;
-  const finish = () => {
-    if (finished) return;
-    finished = true;
-    running.delete(sessionId);
-    try {
-      response.end();
-    } catch {
-      // The peer may already be gone; ending a dead response is not a failure.
-    }
-  };
-  // A browser that navigates away or closes the panel aborts the provider call
-  // instead of leaving a paid request running invisibly.
-  response.on("close", () => {
-    if (finished) return;
-    controller.abort(new Error("client disconnected"));
-    finish();
-  });
-  response.writeHead(200, {
-    "content-type": "text/event-stream; charset=utf-8",
-    "cache-control": "no-cache, no-transform",
-    connection: "keep-alive",
-    "x-accel-buffering": "no",
-  });
-  response.flushHeaders?.();
-  const send = (payload) => {
-    if (finished) return;
-    try {
-      response.write(`data: ${JSON.stringify(payload)}\n\n`);
-    } catch {
-      // A failed write means the socket is gone; the close handler owns teardown.
-    }
-  };
-  send({
-    type: ASK_EVENTS.start,
-    atSeq: snapshot.atSeq,
+  const record = {
+    id: recordId,
+    sessionId,
+    question,
+    answer: "",
+    reasoning: "",
+    includeAttachments,
+    choice: choiceOf(pinned.choice, effort),
     provider: selection.provider,
     model: selection.model,
-    ...(selection.reasoningEffort === undefined
-      ? {}
-      : {
-          reasoningEffort: selection.reasoningEffort,
-          reasoningEffortName: selection.reasoningEffortName,
-        }),
+    effort: typeof selection.reasoningEffort === "string" ? selection.reasoningEffort : "",
+    effortName: typeof selection.reasoningEffortName === "string" ? selection.reasoningEffortName : "",
+    usage: null,
+    status: "running",
+    error: null,
+    atSeq: snapshot.atSeq,
+    startedAt: Date.now(),
+    finishedAt: null,
+  };
+  try {
+    await records.put(record);
+  } catch (error) {
+    return sendJson(response, 500, { error: messageOf(error) });
+  }
+  const started = jobs.start({
+    record,
+    messages: snapshot.messages,
+    selection,
+    limit,
+    caps,
+  });
+  if (!started) {
+    await records.remove(record.id).catch(() => {});
+    return sendJson(response, 409, { error: concurrencyMessage(caps) });
+  }
+  return sendJson(response, 200, { record });
+}
+
+/** List one session's records and the current running counts. */
+async function recordsRoute({ records, jobs }, request, response) {
+  if (!requireMethod(request, response, "GET")) return;
+  if (!requireOrigin(request, response)) return;
+  const url = new URL(request.url ?? "/", "http://127.0.0.1");
+  const sessionId = url.searchParams.get("sessionId") ?? "";
+  if (sessionId === "") {
+    return sendJson(response, 400, { error: "sessionId is required" });
+  }
+  await records.whenReady();
+  return sendJson(response, 200, {
+    records: records.list(sessionId),
+    counts: jobs.counts(),
+  });
+}
+
+/** Open the single event channel. The response stays open; the task does not care. */
+async function eventsRoute({ records, jobs }, request, response) {
+  if (!requireMethod(request, response, "GET")) return;
+  if (!requireOrigin(request, response)) return;
+  await records.whenReady();
+  jobs.attach(response);
+}
+
+/** Stop one record; an already settled record is returned unchanged. */
+async function stopRoute({ records, jobs }, request, response) {
+  if (!requireMethod(request, response, "POST")) return;
+  if (!requireOrigin(request, response)) return;
+  const body = await readObjectBody(request, response);
+  if (body === undefined) return;
+  await records.whenReady();
+  const id = readRecordId(body.id);
+  if (id === "") return sendJson(response, 400, { error: "id is required" });
+  const record = await jobs.stop(id);
+  if (record === null || record === undefined) {
+    return sendJson(response, 404, { error: "no such side-question record" });
+  }
+  return sendJson(response, 200, { record });
+}
+
+/**
+ * Reset one settled record and run it again on the host.
+ *
+ * The model, level, attachment switch, caps, and pending-card background are read
+ * from this request, not replayed from the first attempt. The record keeps its id
+ * and position; only its attempt state is cleared.
+ */
+async function regenerateRoute({ ctx, records, jobs, live }, request, response) {
+  if (!requireMethod(request, response, "POST")) return;
+  if (!requireOrigin(request, response)) return;
+  const body = await readObjectBody(request, response);
+  if (body === undefined) return;
+  const id = readRecordId(body.id);
+  if (id === "") return sendJson(response, 400, { error: "id is required" });
+  await records.whenReady();
+  const record = records.get(id);
+  if (record === null) return sendJson(response, 404, { error: "no such side-question record" });
+  if (record.status === "running") {
+    return sendJson(response, 409, { error: "that side question is still running" });
+  }
+  const agent = ctx.agents.get(record.sessionId);
+  if (agent === undefined) {
+    return sendJson(response, 404, { error: "the record's session is not live" });
+  }
+  const context = normalizeContext(body.context);
+  const includeAttachments = body.includeAttachments !== false;
+  const pinned = readPinnedModel(body);
+  if (pinned.ok !== true) {
+    return sendJson(response, 400, { error: "provider and model must be supplied together" });
+  }
+  const effort = readRequestedEffort(body.reasoningEffort);
+  const caps = readCaps(body);
+  const limit = readAskRecordLimit(body.recordLimitBytes);
+  if (!jobs.canStart(record.sessionId, caps)) {
+    return sendJson(response, 409, { error: concurrencyMessage(caps) });
+  }
+  const choice = await resolveCallChoice(ctx, { pinned: pinned.choice, agent, effort });
+  if (choice.ok !== true) {
+    return sendJson(response, choice.status, { error: choice.error });
+  }
+  const selection = choice.selection;
+  let snapshot;
+  try {
+    snapshot = snapshotContext(agent, record.question, context, live.snapshot(record.sessionId), {
+      includeAttachments,
+      contextWindow: selection.contextWindow,
+    });
+  } catch (error) {
+    return sendJson(response, snapshotStatusOf(error), { error: messageOf(error) });
+  }
+  const previous = { ...record };
+  Object.assign(record, {
+    answer: "",
+    reasoning: "",
+    includeAttachments,
+    choice: choiceOf(pinned.choice, effort),
+    provider: selection.provider,
+    model: selection.model,
+    effort: typeof selection.reasoningEffort === "string" ? selection.reasoningEffort : "",
+    effortName: typeof selection.reasoningEffortName === "string" ? selection.reasoningEffortName : "",
+    usage: null,
+    status: "running",
+    error: null,
+    atSeq: snapshot.atSeq,
+    finishedAt: null,
   });
   try {
-    /** @type {Record<string, unknown>} */
-    const options = {
-      provider: selection.provider,
-      model: selection.model,
-      messages: snapshot.messages,
-      sessionId,
-      signal: controller.signal,
-    };
-    if (selection.reasoningEffort !== undefined) {
-      options.reasoningEffort = selection.reasoningEffort;
-    }
-    let failure = null;
-    for await (const chunk of ctx.llm.stream(options)) {
-      if (chunk === null || typeof chunk !== "object") continue;
-      if (chunk.type === "text-delta" && typeof chunk.text === "string" && chunk.text !== "") {
-        send({ type: ASK_EVENTS.delta, text: chunk.text });
-      } else if (
-        chunk.type === "reasoning-delta" &&
-        typeof chunk.text === "string" &&
-        chunk.text !== ""
-      ) {
-        // Reasoning is forwarded with its own event so an older client that
-        // ignores unknown event types still renders the answer unchanged.
-        send({ type: ASK_EVENTS.reasoning, text: chunk.text });
-      } else if (chunk.type === "usage") {
-        send({ type: ASK_EVENTS.usage, usage: chunk.usage });
-      } else if (chunk.type === "finish") {
-        send({ type: ASK_EVENTS.finish, reason: chunk.reason });
-        // The llm service never throws for an adapter failure; it yields one
-        // terminal finish chunk instead. Reporting it as `done` would turn a
-        // refused call into a finished answer with no content.
-        const text = finishFailureOf(chunk.reason);
-        if (text !== null) failure = text;
-      }
-    }
-    if (failure === null) send({ type: ASK_EVENTS.done });
-    else send({ type: ASK_EVENTS.error, message: failure });
+    await records.put(record);
   } catch (error) {
-    if (!controller.signal.aborted) send({ type: ASK_EVENTS.error, message: messageOf(error) });
-  } finally {
-    finish();
+    Object.assign(record, previous);
+    return sendJson(response, 500, { error: messageOf(error) });
   }
+  const started = jobs.start({
+    record,
+    messages: snapshot.messages,
+    selection,
+    limit,
+    caps,
+  });
+  if (!started) {
+    Object.assign(record, previous);
+    await records.put(record).catch(() => {});
+    return sendJson(response, 409, { error: concurrencyMessage(caps) });
+  }
+  return sendJson(response, 200, { record });
+}
+
+/** Abort every task, delete every record, and tell the connected pages. */
+async function clearRoute({ records, jobs }, request, response) {
+  if (!requireMethod(request, response, "POST")) return;
+  if (!requireOrigin(request, response)) return;
+  const body = await readObjectBody(request, response);
+  if (body === undefined) return;
+  await records.whenReady();
+  await jobs.clear();
+  return sendJson(response, 200, { ok: true });
+}
+
+/** Trim the host store to the request's cap and report the measured usage. */
+async function usageRoute({ records }, request, response) {
+  if (!requireMethod(request, response, "POST")) return;
+  if (!requireOrigin(request, response)) return;
+  const body = await readObjectBody(request, response);
+  if (body === undefined) return;
+  await records.whenReady();
+  await records.trim(readAskRecordLimit(body.recordLimitBytes));
+  return sendJson(response, 200, records.usage());
+}
+
+/** Move the retired browser document into the host store, idempotently. */
+async function migrateRoute({ records }, request, response) {
+  if (!requireMethod(request, response, "POST")) return;
+  if (!requireOrigin(request, response)) return;
+  const body = await readObjectBody(request, response);
+  if (body === undefined) return;
+  const values = Array.isArray(body.records) ? body.records : null;
+  if (values === null) return sendJson(response, 400, { error: "records must be an array" });
+  if (values.length > MAX_MIGRATED_RECORDS) {
+    return sendJson(response, 413, { error: "too many records to migrate at once" });
+  }
+  await records.whenReady();
+  const migrated = await records.migrate(
+    values,
+    typeof body.sourceId === "string" ? body.sourceId : "",
+    readAskRecordLimit(body.recordLimitBytes),
+  );
+  return sendJson(response, 200, { records: migrated });
 }
 
 /**
  * Fork at the recorded question-time prefix and append the side exchange as one
- * user message. DSH cannot inject a completed assistant turn into a forked
- * session (the client needs a matching step event to render one), so the record
- * is written as a single user message instead of a fake turn.
+ * user message. The host reads the question and answer from its own record, so
+ * the client only names the record.
  */
-async function forkRoute(ctx, request, response) {
-  if (request.method !== "POST") {
-    return sendJson(response, 405, { error: "POST required" }, { allow: "POST" });
-  }
-  if (!isSameOrigin(request)) {
-    return sendJson(response, 403, { error: "untrusted origin" });
-  }
-  let body;
-  try {
-    body = await readJsonBody(request);
-  } catch (error) {
-    return sendJson(response, httpStatusOf(error), { error: messageOf(error) });
-  }
+async function forkRoute({ ctx, records }, request, response) {
+  if (!requireMethod(request, response, "POST")) return;
+  if (!requireOrigin(request, response)) return;
+  const body = await readObjectBody(request, response);
+  if (body === undefined) return;
   const sessionId = typeof body.sessionId === "string" ? body.sessionId : "";
-  const question = typeof body.question === "string" ? body.question.trim() : "";
-  const answer = typeof body.answer === "string" ? body.answer.trim() : "";
-  if (sessionId === "" || question === "" || answer === "") {
-    return sendJson(response, 400, {
-      error: "sessionId, question, and answer are required",
-    });
+  const recordId = readRecordId(body.recordId);
+  if (sessionId === "" || recordId === "") {
+    return sendJson(response, 400, { error: "sessionId and recordId are required" });
+  }
+  await records.whenReady();
+  const record = records.get(recordId);
+  if (record === null) return sendJson(response, 404, { error: "no such side-question record" });
+  if (record.sessionId !== sessionId) {
+    return sendJson(response, 400, { error: "recordId does not belong to sessionId" });
+  }
+  const answer = typeof record.answer === "string" ? record.answer.trim() : "";
+  if (answer === "") {
+    return sendJson(response, 409, { error: "the side question has no answer to fork" });
   }
   if (answer.length > MAX_ANSWER_CHARS) {
     return sendJson(response, 413, { error: "answer is too large to fork" });
   }
-  let atSeq;
-  if (body.atSeq !== undefined) {
-    if (!Number.isSafeInteger(body.atSeq) || body.atSeq < 0) {
-      return sendJson(response, 400, {
-        error: "atSeq must be a non-negative safe integer",
-      });
-    }
-    atSeq = body.atSeq;
+  if (record.status === "running") {
+    return sendJson(response, 409, { error: "that side question is still running" });
+  }
+  if (typeof record.atSeq !== "number" || record.atSeq < 0) {
+    return sendJson(response, 409, { error: "the side question has no question-time prefix" });
   }
   if (typeof ctx.sessionController?.fork !== "function") {
     return sendJson(response, 501, {
@@ -320,7 +503,7 @@ async function forkRoute(ctx, request, response) {
   try {
     const forked = await ctx.sessionController.fork({
       sessionId,
-      ...(atSeq === undefined ? {} : { atSeq }),
+      atSeq: record.atSeq,
     });
     childId = forked?.sessionId;
   } catch (error) {
@@ -338,7 +521,7 @@ async function forkRoute(ctx, request, response) {
   try {
     child.session.append(
       "user/message",
-      createUserMessage(forkRecord(question, answer)),
+      createUserMessage(forkRecord(record.question, answer)),
       { surfaceOp: "append" },
     );
   } catch (error) {
@@ -353,9 +536,9 @@ async function forkRoute(ctx, request, response) {
  * Build the one user message a forked session receives for this exchange.
  *
  * The message carries only what the user read: the question and the answer.
- * The pending-interaction text is request-time input for the side model, and
- * the follow-up conversation opens with its own interface state, so replaying
- * an old card caption here would describe a screen the new session cannot see.
+ * The pending-interaction text is request-time input for the side model, so
+ * replaying an old card caption here would describe a screen the new session
+ * cannot see.
  */
 function forkRecord(question, answer) {
   const parts = ["以下是从主对话中分出来的侧问记录，仅作为继续讨论的上下文。", ""];
@@ -1025,24 +1208,6 @@ async function resolveCallChoice(ctx, { pinned, agent, effort }) {
       ...(reasoningEffort === undefined ? {} : { reasoningEffort, reasoningEffortName }),
     },
   };
-}
-
-/**
- * Read the failure out of one terminal finish chunk.
- *
- * `ctx.llm.stream` reports an adapter refusal as a finish chunk whose reason is
- * `{ kind: "error", failure: { code, message } }` instead of throwing, so the
- * route must translate it or the record would end as a successful empty answer.
- */
-function finishFailureOf(reason) {
-  if (reason === null || typeof reason !== "object") return null;
-  if (reason.kind !== "error") return null;
-  const failure = reason.failure;
-  const code = typeof failure?.code === "string" ? failure.code : "";
-  const detail = typeof failure?.message === "string" ? failure.message : "";
-  if (code === "" && detail === "") return "the model call failed";
-  if (detail === "") return `the model call failed (${code})`;
-  return code === "" ? detail : `${detail} (${code})`;
 }
 
 /** Build the minimal user message shape the session accepts. */

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createAskStore } from "../src/modules/ask/client-store.js";
+import { createAskStore, openAskEvents } from "../src/modules/ask/client-store.js";
 import {
   ASK_CLEAR_PATH,
   ASK_EVENTS,
@@ -87,6 +87,7 @@ function fakeHost() {
     calls: [],
     askStatus: 200,
     askError: "refused",
+    askGate: null,
     emit: null,
     closed: false,
   };
@@ -112,6 +113,11 @@ function fakeHost() {
           atSeq: 4,
         });
         state.records.set(created.id, created);
+        if (state.askGate !== null) {
+          const gate = state.askGate;
+          state.askGate = null;
+          await gate;
+        }
         return response(200, { record: created });
       }
       if (path === ASK_STOP_PATH) {
@@ -295,7 +301,7 @@ test("regenerating clears the record through the host", async () => {
     answer: "old",
     reasoning: "old thought",
     status: "done",
-    finishedAt: 1500,
+    finishedAt: 500,
   });
   host.state.emit({ type: ASK_EVENTS.record, record: host.state.records.get(created.id) });
   await store.regenerate("s1", created.id, "");
@@ -448,4 +454,105 @@ test("the activity snapshot reports running counts and the last settle", async (
   assert.equal(last.settled.id, created.id);
   assert.equal(last.settled.status, "done");
   store.dispose();
+});
+
+test("the ask response does not erase deltas that arrived first", async () => {
+  const host = fakeHost();
+  const { store } = makeStore(host);
+  let release;
+  host.state.askGate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const created = store.ask("s1", "why?");
+  await tick();
+  host.state.emit({ type: ASK_EVENTS.delta, id: created.id, text: "fresh" });
+  release();
+  await tick();
+  assert.equal(store.find(created.id).answer, "fresh");
+  assert.equal(store.find(created.id).status, "running");
+  store.dispose();
+});
+
+test("the ask response does not revive a record that already settled", async () => {
+  const host = fakeHost();
+  const { store } = makeStore(host);
+  let release;
+  host.state.askGate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const created = store.ask("s1", "why?");
+  await tick();
+  host.state.emit({
+    type: ASK_EVENTS.record,
+    record: { ...store.find(created.id), status: "done", answer: "done", finishedAt: 1500 },
+  });
+  release();
+  await tick();
+  assert.equal(store.find(created.id).status, "done");
+  assert.equal(store.find(created.id).answer, "done");
+  store.dispose();
+});
+
+test("regenerating an old settled record accepts the host reset", async () => {
+  const host = fakeHost();
+  const { store } = makeStore(host);
+  const created = store.ask("s1", "why?");
+  await tick();
+  host.state.records.set(created.id, {
+    ...created,
+    answer: "old",
+    status: "done",
+    finishedAt: 100,
+  });
+  host.state.emit({ type: ASK_EVENTS.record, record: host.state.records.get(created.id) });
+  await store.regenerate("s1", created.id, "");
+  assert.equal(store.find(created.id).status, "running");
+  assert.equal(store.find(created.id).answer, "");
+  store.dispose();
+});
+
+test("the event channel retries a failed request and a non-SSE response", async () => {
+  const received = [];
+  let calls = 0;
+  const encoder = new TextEncoder();
+  const hello = `data: ${JSON.stringify({
+    type: "hello",
+    runningIds: [],
+    counts: { global: 0, sessions: {} },
+  })}\n\n`;
+  const fetchImpl = async () => {
+    calls += 1;
+    if (calls === 1) return { ok: false, status: 404, body: null };
+    if (calls === 2) {
+      // The SPA fallback answers with HTML and no event frame.
+      return {
+        ok: true,
+        status: 200,
+        body: new ReadableStream({
+          start(controller) {
+            controller.enqueue(encoder.encode("<html></html>"));
+            controller.close();
+          },
+        }),
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      body: new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode(hello));
+          controller.close();
+        },
+      }),
+    };
+  };
+  const handle = openAskEvents((payload) => received.push(payload), {
+    fetchImpl,
+    delays: [5, 5, 5],
+  });
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  handle.close();
+  assert.ok(calls >= 3);
+  assert.equal(received[0]?.type, "hello");
 });

@@ -3,6 +3,7 @@
 import {
   ASK_CLEAR_PATH,
   ASK_EVENTS,
+  ASK_EVENTS_PATH,
   ASK_MIGRATE_PATH,
   ASK_PATH,
   ASK_RECORDS_PATH,
@@ -60,25 +61,111 @@ function postInit(body) {
 /**
  * Open the single event channel.
  *
- * `EventSource` reconnects on its own, and the host's `hello` frame reconciles
- * every reconnection. Node has an EventSource global, but no page to belong to,
- * so tests and the host bundle stay quiet unless a page is present.
+ * This deliberately reads the stream with `fetch` instead of `EventSource`.
+ * A native EventSource fails permanently when the first response is not
+ * `text/event-stream` (an old host, a page loaded before the host restarted, or
+ * a 404 answered by the SPA fallback), and the detail then waits forever with
+ * no reconnection. The fetch loop retries every failure with a bounded backoff,
+ * and it is the same transport the side-question request already used.
  */
-function defaultOpenEvents(onEvent) {
-  if (typeof globalThis.location === "undefined" || typeof EventSource !== "function") {
-    return { close() {} };
+export const ASK_RECONNECT_MS = Object.freeze([1000, 2000, 5000, 10000, 30000]);
+
+export function openAskEvents(
+  onEvent,
+  { fetchImpl = globalThis.fetch, delays = ASK_RECONNECT_MS } = {},
+) {
+  if (typeof fetchImpl !== "function") return { close() {} };
+  let closed = false;
+  let controller = null;
+  let retryTimer = null;
+  let attempt = 0;
+  let warned = false;
+
+  function schedule(delay) {
+    if (closed) return;
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      void connect();
+    }, delay);
   }
-  const source = new EventSource(ASK_EVENTS_PATH);
-  source.onmessage = (message) => {
+
+  function dispatch(block) {
+    let data = "";
+    for (const line of block.split("\n")) {
+      if (line.startsWith("data:")) data += line.slice(5).trimStart();
+    }
+    if (data === "") return;
     let payload;
     try {
-      payload = JSON.parse(message.data);
+      payload = JSON.parse(data);
     } catch {
       return;
     }
     onEvent(payload);
+  }
+
+  async function connect() {
+    if (closed) return;
+    controller = new AbortController();
+    const signal = controller.signal;
+    let received = false;
+    try {
+      const response = await fetchImpl(ASK_EVENTS_PATH, {
+        method: "GET",
+        headers: { accept: "text/event-stream" },
+        cache: "no-store",
+        signal,
+      });
+      if (response.ok !== true || response.body === null) {
+        throw new Error(`HTTP ${String(response.status)}`);
+      }
+      warned = false;
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done || closed) break;
+        buffer += decoder.decode(value, { stream: true });
+        let boundary;
+        while ((boundary = buffer.indexOf("\n\n")) !== -1) {
+          dispatch(buffer.slice(0, boundary));
+          buffer = buffer.slice(boundary + 2);
+          received = true;
+        }
+      }
+      if (closed) return;
+      // A stream that ended without being closed by us is a reconnect, not a
+      // terminal state; the host's hello and running snapshots reconcile it.
+      schedule(delays[Math.min(attempt, delays.length - 1)]);
+      if (received) attempt = 0;
+      else attempt += 1;
+    } catch (error) {
+      if (closed || signal.aborted) return;
+      // Retrying is silent by design, but the first failure must be visible:
+      // a channel that never connects otherwise looks like a slow model.
+      if (!warned) {
+        warned = true;
+        console.error("[dsh-quick-switcher] side question event channel failed", error);
+      }
+      schedule(delays[Math.min(attempt, delays.length - 1)]);
+      attempt += 1;
+    } finally {
+      if (controller !== null && controller.signal === signal) controller = null;
+    }
+  }
+
+  void connect();
+
+  return {
+    close() {
+      closed = true;
+      if (retryTimer !== null) clearTimeout(retryTimer);
+      retryTimer = null;
+      controller?.abort();
+      controller = null;
+    },
   };
-  return { close: () => source.close() };
 }
 
 /** Turn one thrown or response value into readable text for the error path. */
@@ -143,7 +230,7 @@ function settledSummary(record) {
  */
 export function createAskStore({
   request = defaultRequest,
-  openEvents = defaultOpenEvents,
+  openEvents = openAskEvents,
   cache = createAskCacheStorage(),
   legacy = createAskRecordStorage(),
   now = Date.now,
@@ -389,6 +476,40 @@ export function createAskStore({
     return record;
   }
 
+  /**
+   * Apply the record a POST returns without rolling back newer stream state.
+   *
+   * The ask/regenerate response is the host record at response time, while the
+   * event channel may already have delivered deltas, a reset, or a settle. For a
+   * running local row the longer text wins; a row that already settled is kept
+   * unless `since` proves it belongs to the previous attempt (regenerate).
+   */
+  function applyHostRecord(value, { since = null } = {}) {
+    const incoming = normalizeAskRecord(value, { keepRunning: true });
+    if (incoming === null) return null;
+    const local = find(incoming.id);
+    if (local === null) return upsert(incoming, { fromHost: true });
+    if (local.status !== "running") {
+      // An ask response is only the initial state; a local settle is newer.
+      if (since === null) return local;
+      if (typeof local.finishedAt === "number" && local.finishedAt >= since) return local;
+      return upsert(incoming, { fromHost: true });
+    }
+    return upsert(
+      {
+        ...incoming,
+        answer: local.answer.length >= incoming.answer.length ? local.answer : incoming.answer,
+        reasoning:
+          local.reasoning.length >= incoming.reasoning.length
+            ? local.reasoning
+            : incoming.reasoning,
+        usage: local.usage ?? incoming.usage,
+        status: "running",
+      },
+      { fromHost: true },
+    );
+  }
+
   function appendStreamText(id, field, text) {
     const index = items.findIndex((item) => item.id === id);
     if (index < 0) return;
@@ -492,7 +613,7 @@ export function createAskStore({
     try {
       const response = await request(ASK_PATH, postInit(bodyOf(record, context)));
       const payload = await payloadOf(response);
-      if (payload?.record !== undefined) upsert(payload.record, { fromHost: true });
+      if (payload?.record !== undefined) applyHostRecord(payload.record);
       persistNow();
     } catch (error) {
       failRecord(record.id, error);
@@ -534,12 +655,13 @@ export function createAskStore({
     const record = find(id);
     if (record === null || record.sessionId !== sessionId) return false;
     if (record.status === "running") return false;
+    const since = now();
     const response = await request(
       ASK_REGENERATE_PATH,
       postInit(regenerateBody(record, context)),
     );
     const payload = await payloadOf(response);
-    if (payload?.record !== undefined) upsert(payload.record, { fromHost: true });
+    if (payload?.record !== undefined) applyHostRecord(payload.record, { since });
     persistNow();
     publishActivity();
     return true;

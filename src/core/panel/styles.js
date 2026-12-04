@@ -13,6 +13,10 @@ export const STYLE = `
         pointer-events: auto;
       }
       .dqs-card {
+        /* One named surface for the card. The expanded reasoning header has to
+           repaint exactly this color while it sticks over the body, so both
+           read one variable instead of repeating a token that could drift. */
+        --dqs-surface: var(--dsw-alias-bg-overlay);
         box-sizing: border-box;
         display: flex;
         flex-direction: column;
@@ -21,7 +25,7 @@ export const STYLE = `
         overflow: hidden;
         border: 0.5px solid var(--dsw-alias-border-l1);
         border-radius: 16px;
-        background: var(--dsw-alias-bg-overlay);
+        background: var(--dqs-surface);
         color: var(--dsw-alias-label-primary);
         box-shadow: 0 0 1px rgba(0, 0, 0, 0.2), 0 12px 40px rgba(0, 0, 0, 0.2);
       }
@@ -426,11 +430,15 @@ export const STYLE = `
       .dqs-ask-think-row {
         overflow: hidden;
       }
+      /* The expanded reasoning header sticks over the body, so it must repaint
+         the card surface. The official ReasoningRow paints bg-base because the
+         chat panel's own surface is bg-base; on this card that token would show
+         as a lighter band across the title row. */
       .dqs-ask-think[data-expanded] [data-open] [data-disclosure-header] {
         position: sticky;
         top: 0;
         z-index: 1;
-        background: var(--dsw-alias-bg-base);
+        background: var(--dqs-surface);
       }
       .dqs-ask-think-leading {
         flex-shrink: 0;

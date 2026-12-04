@@ -108,11 +108,17 @@ function validateDependencies(moduleId, dependencies) {
 /**
  * Validate the direct-open declaration that turns into a generated command.
  * The seed may be empty because the default session list is reached by an empty
- * query; every other seed is a query prefix the matcher owns.
+ * query; every other seed is a query prefix the matcher owns. `seedOf` is
+ * optional: it computes the landing query at open time and may replace the
+ * static seed, but it never replaces the seed the trigger sentence and the
+ * empty-state sentence read.
  */
 function validateEntry(moduleId, entry) {
   if (!isPlainObject(entry)) fail(moduleId, "entry must be an object");
   if (typeof entry.seed !== "string") fail(moduleId, "entry.seed must be a string");
+  if (entry.seedOf !== undefined && typeof entry.seedOf !== "function") {
+    fail(moduleId, "entry.seedOf must be a function");
+  }
   const mode = optionalString(moduleId, entry.mode, "entry.mode");
   if (mode !== undefined && !ID_PATTERN.test(mode)) {
     fail(moduleId, `entry.mode ${JSON.stringify(mode)} is invalid`);
@@ -124,7 +130,7 @@ function validateEntry(moduleId, entry) {
   }
   const defaults = entry.defaults ?? {};
   if (!isPlainObject(defaults)) fail(moduleId, "entry.defaults must be an object");
-  return { seed: entry.seed, mode, labelKey, aliases, defaults };
+  return { seed: entry.seed, seedOf: entry.seedOf, mode, labelKey, aliases, defaults };
 }
 
 function validateLocale(moduleId, locale) {

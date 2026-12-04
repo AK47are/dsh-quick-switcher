@@ -134,7 +134,7 @@ export function createBody({ ctx, modules }) {
    */
   function openPanel(options) {
     controller.open({
-      seed: seedForOpen(options, registry.modules(), settings.defaultMode()),
+      seed: seedForOpen(options, registry.modules(), settings.defaultMode(), console),
     });
   }
 

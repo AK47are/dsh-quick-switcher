@@ -40,14 +40,23 @@ test("the entry declaration validates its seed, mode, aliases and defaults", () 
   });
   assert.deepEqual(spec.entry, {
     seed: "!",
+    seedOf: undefined,
     mode: undefined,
     labelKey: undefined,
     aliases: ["历史"],
     defaults: {},
   });
   assert.equal(validateSpec("alpha", { entry: { seed: "" } }).entry.seed, "");
+  const dynamic = validateSpec("alpha", {
+    entry: { seed: "+", seedOf: () => "+Work " },
+  });
+  assert.equal(dynamic.entry.seedOf(), "+Work ");
   assert.throws(() => validateSpec("alpha", { entry: null }), /entry must be an object/);
   assert.throws(() => validateSpec("alpha", { entry: {} }), /seed/);
+  assert.throws(
+    () => validateSpec("alpha", { entry: { seed: "+", seedOf: "+" } }),
+    /seedOf must be a function/,
+  );
   assert.throws(() => validateSpec("alpha", { entry: { seed: "!", mode: "Bad" } }), /entry.mode/);
   assert.throws(() => validateSpec("alpha", { entry: { seed: "!", aliases: [1] } }), /aliases/);
   assert.throws(() => validateSpec("alpha", { entry: { seed: "!", defaults: [] } }), /defaults/);

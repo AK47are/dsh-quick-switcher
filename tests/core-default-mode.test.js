@@ -55,3 +55,64 @@ test("an explicit seed wins over the preference, including the empty string", ()
   assert.equal(seedForOpen({ seed: "" }, modules, "files"), "");
   assert.equal(seedForOpen({ seed: 42 }, modules, "files"), "@");
 });
+
+test("a chosen entry may compute its seed when the panel opens", () => {
+  let calls = 0;
+  const modules = [
+    { id: "sessions", isEnabled: true, entry: { seed: "" } },
+    {
+      id: "workspaces",
+      isEnabled: true,
+      entry: {
+        seed: "+",
+        seedOf: () => {
+          calls += 1;
+          return "+Work ";
+        },
+      },
+    },
+  ];
+  assert.equal(seedForOpen(undefined, modules, "workspaces"), "+Work ");
+  assert.equal(seedForOpen({}, modules, "workspaces"), "+Work ");
+  assert.equal(calls, 2);
+  // An explicit seed still bypasses the resolver entirely.
+  assert.equal(seedForOpen({ seed: "+" }, modules, "workspaces"), "+");
+  assert.equal(calls, 2);
+});
+
+test("a disabled choice never runs its seed resolver", () => {
+  const modules = [
+    { id: "sessions", isEnabled: true, entry: { seed: "" } },
+    {
+      id: "workspaces",
+      isEnabled: false,
+      entry: {
+        seed: "+",
+        seedOf: () => {
+          throw new Error("a disabled module must not be consulted");
+        },
+      },
+    },
+  ];
+  assert.equal(seedForOpen(undefined, modules, "workspaces"), "");
+});
+
+test("a throwing or non-string seed resolver falls back to the static seed", () => {
+  const throwing = [
+    {
+      id: "workspaces",
+      isEnabled: true,
+      entry: {
+        seed: "+",
+        seedOf: () => {
+          throw new Error("no workspace");
+        },
+      },
+    },
+  ];
+  assert.equal(seedForOpen(undefined, throwing, "workspaces"), "+");
+  const wrong = [
+    { id: "workspaces", isEnabled: true, entry: { seed: "+", seedOf: () => 42 } },
+  ];
+  assert.equal(seedForOpen(undefined, wrong, "workspaces"), "+");
+});

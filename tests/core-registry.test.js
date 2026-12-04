@@ -744,3 +744,27 @@ test("the generated entry command opens, switches and closes the panel", () => {
   assert.equal(replayed.length, 2);
   registry.disposeAll();
 });
+
+test("the generated command resolves a dynamic seed each time it runs", () => {
+  const fake = createPanelFake();
+  const { registry, recorded } = createEntryHarness(fake.panel);
+  let seed = "+Work ";
+  registry.register(
+    defineModule("workspaces", () => ({
+      labelKey: "title",
+      entry: { seed: "+", seedOf: () => seed },
+      mount: () => ({ matchers: [claims("workspaces", "+", 10)] }),
+    })),
+  );
+  const command = recorded.commands
+    .flatMap((entry) => entry.list)
+    .find((entry) => entry.id === "quickSwitcher.mode.workspaces");
+  assert.ok(command);
+  command.resolve().run();
+  assert.deepEqual(fake.calls.opened, ["+Work "]);
+  // The landing query is read on execution, not captured at registration.
+  seed = "+Other ";
+  command.resolve().run();
+  assert.deepEqual(fake.calls.opened, ["+Work ", "+Other "]);
+  registry.disposeAll();
+});

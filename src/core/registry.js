@@ -11,6 +11,7 @@
  */
 
 import { isModuleDefinition } from "./module.js";
+import { resolveEntrySeed } from "./lib/entry-seed.js";
 import { validateMount, validateSpec, validateView } from "./validate.js";
 import { API_VERSION } from "../../module.js";
 import { createSharedStores } from "./shared-store.js";
@@ -168,7 +169,9 @@ export function createRegistry(deps = {}) {
         if (state?.open === true && state.mode === mode) {
           return { status: "handled", run: () => panel.close() };
         }
-        return { status: "handled", run: () => panel.open({ seed: entry.seed }) };
+        // Resolve on execution, not registration: the landing query may read
+        // state that changed since the module was declared.
+        return { status: "handled", run: () => panel.open({ seed: resolveEntrySeed(entry, log) }) };
       },
     };
   }

@@ -250,7 +250,8 @@ export function suffixMatcher(suffix, options) {
  * gets no direct-open command and is not offered as the default open mode.
  *
  * @typedef {object} ModuleEntry
- * @property {string} seed query pre-filled when the command opens the panel
+ * @property {string} seed query pre-filled when the command opens the panel, also the trigger the empty-state sentence names
+ * @property {() => string} [seedOf] query computed at open time, replacing `seed` for the landing query; it must stay inside the mode `seed` names, and a throw or a non-string result falls back to `seed`
  * @property {string} [mode] mode id to compare against the open panel
  * @property {string} [labelKey] mode name shown in the command label and default-mode options
  * @property {string[]} [aliases] extra search words for the shortcut editor

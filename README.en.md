@@ -69,15 +69,16 @@ Type `?` or `？` and the question, then press Enter. The answer streams into th
 ![Side-question detail: the answer streams into the list](https://raw.githubusercontent.com/AK47are/dsh-quick-switcher/main/.agents/docs/assets/side-question.png)
 
 - While the main session runs, the question carries the current step and its generating text; when idle it carries the persisted history
+- A record can take follow-ups: the list always shows the first question, and the detail shows the earlier exchanges in order; `A` unlocks the input, and Enter appends the question to the same record. A follow-up replays the main-session snapshot frozen at the first question plus the exchanges so far, so later changes in the main session do not leak in
 - The thinking block appears only when the model actually returns reasoning; the default lowest effort may be `off`, in which case there is nothing to show
-- Thinking never travels with copy or fork: `C` copies only the answer, and `F` writes only the question and answer into the new session
-- The model defaults to the current session model at the lowest reasoning effort; both can be fixed in Settings, and regenerating reads them again
+- Thinking never travels with copy or fork: `C` copies the current answer only, and `F` writes the whole thread's exchanges into the new session
+- The model defaults to the current session model at the lowest reasoning effort; both can be fixed in Settings, and asking, following up and regenerating read them again
 - Closing the panel or the browser window leaves generation running in the host; when you come back the record is in the `?` list with the full answer, and a still-running one reattaches and keeps streaming
 - Refreshing only drops the page connection; the host task continues and the list fills in from the host
-- Regenerating clears the answer and thinking, reads the model, level and attachment switch from the current settings, and reads the pending card currently on screen; a fork carries only the question and answer
-- At most 3 side questions run per session and 10 globally; the ask row greys out at the cap, and both caps are editable in Settings
+- Regenerating re-asks only the current question and keeps the earlier turns; `R` resets the whole thread back to the first question. Both read the model, level and attachment switch from the current settings and the pending card currently on screen
+- At most 3 side questions run per session and 10 globally; the ask row greys out at the cap, a follow-up names the cap, and both caps are editable in Settings
 - Record storage in Settings defaults to 1 MB and lives under `dsh-quick-switcher/ask-records` in the local DSH data directory, with the browser keeping only a cache; the readout and clearing act on the host files, and clearing takes two clicks
-- In the detail view, `i` or a click on the locked question box returns to the list, `C` copies, `R` regenerates, `F` forks and `S` stops
+- In the detail view, `i` or a click on the locked question box returns to the list, `Esc` goes up one level (follow-up to detail, detail to list, list to close), `A` follows up, `C` copies, `X` regenerates the current question, `R` resets the whole thread, `F` forks and `S` stops
 
 ## Privacy
 
@@ -85,7 +86,7 @@ Apart from the model request a side question makes, the plugin sends nothing.
 
 - Settings, mode switches, the default mode and session access times live in browser local storage
 - Side-question records live under `dsh-quick-switcher/ask-records` in the local DSH data directory, unencrypted; Settings can cap or clear them. A side question never enters the DSH session log, and only an explicit fork writes the question and answer into a new session
-- Asking or regenerating a side question sends the conversation the model can see, its tool calls and the running step to the selected provider; images and files ride along by default and can be turned off in Settings
+- Asking, following up or regenerating a side question sends the conversation the model can see, its tool calls and the running step to the selected provider; images and files ride along by default and can be turned off in Settings. A follow-up replays the snapshot frozen at the first question, but the attachment switch is read again, so turning it off replaces frozen images and files with placeholders
 - The side-question host endpoints are internal to the local DSH host and are not a public API
 - Workspace-path directory reads and directory creation go through local host endpoints; they touch only this machine and send nothing
 - The plugin has no telemetry or analytics

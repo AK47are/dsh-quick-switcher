@@ -89,6 +89,10 @@ export default defineModule("ask", (api) => {
         ui,
         panel,
         back: (target) => view.back(target),
+        // The view owns the follow-up mode: it has the detail id and the panel's
+        // query, so the action only asks it to enter that mode.
+        followUp: (record) => view.followUp(record, panel),
+        reseed: (record, target) => view.reseed(record, target),
       });
       const view = createAskView({ api, store, ui, actions });
       const unsubscribe = store.subscribe(() => panel.notify());

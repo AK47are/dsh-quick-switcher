@@ -89,9 +89,18 @@ const ZH = {
   askCodeUnwrap: "取消换行",
   askFootnotes: "脚注",
   askStatusRunning: "运行中",
+  askStatusAborted: "已中止",
+  askStatusError: "出错",
   askWaiting: "正在分析请求…",
   askThinkingTitle: "思考",
   askEmptyAnswer: "没有返回内容",
+  askTurnQuestion: "问：{question}",
+  askFollowUp: "追问",
+  askFollowUpCancel: "取消追问",
+  askRegenerate: "重新生成",
+  askReset: "重置",
+  hintAskSend: "发问",
+  hintClose: "关闭",
   usageInput: "输入",
   usageOutput: "输出",
 };
@@ -104,9 +113,18 @@ const EN = {
   askCodeUnwrap: "Unwrap",
   askFootnotes: "Footnotes",
   askStatusRunning: "Running",
+  askStatusAborted: "Stopped",
+  askStatusError: "Error",
   askWaiting: "Analyzing the request…",
   askThinkingTitle: "Think",
   askEmptyAnswer: "No content returned",
+  askTurnQuestion: "Ask: {question}",
+  askFollowUp: "Follow up",
+  askFollowUpCancel: "Cancel follow-up",
+  askRegenerate: "Regenerate",
+  askReset: "Reset",
+  hintAskSend: "ask",
+  hintClose: "close",
   usageInput: "input",
   usageOutput: "output",
 };
@@ -335,4 +353,134 @@ test("the expanded thinking body renders through the shared Markdown renderer", 
   assert.equal(markdown.props.streaming, true);
   assert.equal(markdown.props.variant, "compact");
   assert.equal(markdown.props.labels, labels);
+});
+
+/** Render the footer against one record and action set. */
+function renderFooter(detail, record, t, { followUp = false, actions = {} } = {}) {
+  return detail.AskFooter({
+    descriptor: { props: { id: record.id, followUp } },
+    instance: { ...makeInstance(record), actions },
+    panel: {},
+    t,
+  });
+}
+
+/** The button whose visible span carries exactly this label. */
+function buttonLabeled(tree, label) {
+  return (
+    find(
+      tree,
+      (node) =>
+        node.type === "button" &&
+        find(node.children, (child) => child?.type === "span" && child?.children?.[0] === label)
+          .length > 0,
+    )[0] ?? null
+  );
+}
+
+test("prior exchanges render above the current answer", async () => {
+  const detail = await loadDetail();
+  const record = makeRecord({
+    status: "done",
+    answer: "current answer",
+    history: [
+      { question: "first?", answer: "first answer", status: "done", startedAt: 1 },
+      { question: "second?", answer: "second answer", status: "aborted", startedAt: 2 },
+    ],
+  });
+  const tree = render(detail, record, translateWith(ZH));
+
+  const questions = find(
+    tree,
+    (node) => node.props?.className === "dqs-ask-turn-question",
+  );
+  assert.deepEqual(
+    questions.map((node) => node.children[0]),
+    ["问：first?", "问：second?"],
+  );
+  const markdown = find(tree, (node) => node.type === "MarkdownText");
+  assert.deepEqual(
+    markdown.map((node) => node.props.text),
+    ["first answer", "second answer", "current answer"],
+  );
+  assert.ok(
+    find(
+      tree,
+      (node) => node.props?.className === "dqs-ask-badge" && node.children?.[0] === "已中止",
+    ).length > 0,
+  );
+});
+
+test("the footer offers a follow-up after a settled answer", async () => {
+  const detail = await loadDetail();
+  const record = makeRecord({ status: "done", answer: "because" });
+  const calls = [];
+  const tree = renderFooter(detail, record, translateWith(ZH), {
+    actions: {
+      followUp: (target) => calls.push(target.id),
+      back: () => calls.push("back"),
+    },
+  });
+  const button = buttonLabeled(tree, "追问");
+  assert.notEqual(button, null);
+  assert.equal(button.props["aria-keyshortcuts"], "a");
+  const regenerate = buttonLabeled(tree, "重新生成");
+  assert.notEqual(regenerate, null);
+  assert.equal(regenerate.props["aria-keyshortcuts"], "x");
+  button.props.onClick();
+  assert.deepEqual(calls, ["ask-1"]);
+});
+
+test("the footer offers a reset only for a threaded record", async () => {
+  const detail = await loadDetail();
+  const record = makeRecord({
+    status: "done",
+    question: "latest",
+    answer: "current",
+    history: [{ question: "first", answer: "a", status: "done", startedAt: 0 }],
+  });
+  const calls = [];
+  const tree = renderFooter(detail, record, translateWith(ZH), {
+    actions: {
+      reset: (target) => calls.push(target.id),
+      followUp: () => {},
+      copy: () => {},
+      regenerate: () => {},
+      fork: () => {},
+      back: () => {},
+      stop: () => {},
+    },
+  });
+  const button = buttonLabeled(tree, "重置");
+  assert.notEqual(button, null);
+  assert.equal(button.props["aria-keyshortcuts"], "r");
+  button.props.onClick();
+  assert.deepEqual(calls, ["ask-1"]);
+});
+
+test("the footer swaps to follow-up hints and a cancel action", async () => {
+  const detail = await loadDetail();
+  const record = makeRecord({ status: "done", answer: "because" });
+  const calls = [];
+  const panel = { id: "panel" };
+  const tree = detail.AskFooter({
+    descriptor: { props: { id: record.id, followUp: true } },
+    instance: {
+      ...makeInstance(record),
+      actions: { back: (target) => calls.push(target) },
+    },
+    panel,
+    t: translateWith(ZH),
+  });
+
+  assert.equal(buttonLabeled(tree, "复制"), null);
+  assert.equal(buttonLabeled(tree, "追问"), null);
+  const cancel = buttonLabeled(tree, "取消追问");
+  assert.notEqual(cancel, null);
+  assert.equal(
+    find(tree, (node) => node.type === "kbd" && node.children?.[0] === "Enter").length,
+    1,
+  );
+  cancel.props.onClick();
+  assert.deepEqual(calls, [panel]);
 });

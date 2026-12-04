@@ -384,6 +384,39 @@ export const STYLE = `
       .dqs-ask-answer {
         min-width: 0;
       }
+      .dqs-ask-history {
+        display: flex;
+        flex-direction: column;
+        gap: 20px;
+        margin: 0 0 18px;
+        padding: 0 0 18px;
+        border-bottom: 0.5px solid var(--dsw-alias-border-l1);
+      }
+      .dqs-ask-turn {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        min-width: 0;
+      }
+      .dqs-ask-turn-head {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+      }
+      .dqs-ask-turn-question {
+        flex: 1 1 auto;
+        min-width: 0;
+        color: var(--dsw-alias-label-secondary);
+        font-size: var(--dsh-content-font-size-secondary, 13px);
+        font-weight: 500;
+        line-height: calc(20px + var(--dsh-content-font-delta-secondary, 0px));
+      }
+      .dqs-ask-turn-error {
+        color: var(--dsw-alias-state-error-primary);
+        font-size: 12px;
+        line-height: 18px;
+      }
       .dqs-ask-think {
         display: flex;
         flex-direction: column;

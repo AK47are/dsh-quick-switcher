@@ -79,6 +79,112 @@ export function normalizeAskChoice(value) {
 }
 
 /**
+ * Turn one persisted history entry into a settled turn, or null.
+ *
+ * A turn is one question and the answer it received. Only the fields the
+ * transcript, the fork text, and the counters need are kept: the request
+ * preferences of an older attempt are not replayed, so they would be dead
+ * weight in every record file. A `running` history turn cannot be live (the
+ * host only moves a settled turn into history), so it is read as aborted.
+ */
+export function normalizeAskTurn(value) {
+  if (!isPlainObject(value)) return null;
+  const question = typeof value.question === "string" ? value.question.trim() : "";
+  if (question === "") return null;
+  if (!ASK_STATUS_VALUES.has(value.status)) return null;
+  const startedAt =
+    typeof value.startedAt === "number" && Number.isFinite(value.startedAt) && value.startedAt >= 0
+      ? value.startedAt
+      : 0;
+  return {
+    question,
+    answer: typeof value.answer === "string" ? value.answer : "",
+    reasoning: typeof value.reasoning === "string" ? value.reasoning : "",
+    provider: typeof value.provider === "string" ? value.provider : "",
+    model: typeof value.model === "string" ? value.model : "",
+    effort: typeof value.effort === "string" ? value.effort : "",
+    effortName: typeof value.effortName === "string" ? value.effortName : "",
+    usage: isPlainObject(value.usage) ? value.usage : null,
+    status: value.status === "running" ? "aborted" : value.status,
+    error: typeof value.error === "string" ? value.error : null,
+    atSeq:
+      typeof value.atSeq === "number" && Number.isInteger(value.atSeq) && value.atSeq >= 0
+        ? value.atSeq
+        : null,
+    startedAt,
+    finishedAt:
+      typeof value.finishedAt === "number" &&
+      Number.isFinite(value.finishedAt) &&
+      value.finishedAt >= 0
+        ? value.finishedAt
+        : null,
+  };
+}
+
+/** Snapshot the record's current turn before a new question replaces it. */
+export function askTurnOf(record) {
+  return {
+    question: record.question,
+    answer: typeof record.answer === "string" ? record.answer : "",
+    reasoning: typeof record.reasoning === "string" ? record.reasoning : "",
+    provider: typeof record.provider === "string" ? record.provider : "",
+    model: typeof record.model === "string" ? record.model : "",
+    effort: typeof record.effort === "string" ? record.effort : "",
+    effortName: typeof record.effortName === "string" ? record.effortName : "",
+    usage: isPlainObject(record.usage) ? record.usage : null,
+    status: record.status,
+    error: typeof record.error === "string" ? record.error : null,
+    atSeq:
+      typeof record.atSeq === "number" && Number.isInteger(record.atSeq) && record.atSeq >= 0
+        ? record.atSeq
+        : null,
+    startedAt: record.startedAt,
+    finishedAt:
+      typeof record.finishedAt === "number" && Number.isFinite(record.finishedAt)
+        ? record.finishedAt
+        : null,
+  };
+}
+
+/**
+ * The title a thread shows in the list: its first question.
+ *
+ * Appending keeps the newest question at the top of the record because the
+ * streaming code folds the live turn there. The row is the conversation, not
+ * the latest question, so the first settled or current turn names it.
+ */
+export function askRecordTitle(record) {
+  if (!isPlainObject(record)) return "";
+  const first = Array.isArray(record.history) ? record.history[0] : null;
+  if (isPlainObject(first) && typeof first.question === "string" && first.question !== "") {
+    return first.question;
+  }
+  return typeof record.question === "string" ? record.question : "";
+}
+
+/**
+ * The sequence a fork should branch from: the first question's prefix.
+ *
+ * A single-turn record stores it at the top. Once the thread has history, the
+ * first turn owns the branch point and a later turn's `atSeq` must not win.
+ */
+export function askRecordAtSeq(record) {
+  if (!isPlainObject(record)) return null;
+  if (Array.isArray(record.history) && record.history.length > 0) {
+    const first = record.history[0];
+    return isPlainObject(first) &&
+      typeof first.atSeq === "number" &&
+      Number.isInteger(first.atSeq) &&
+      first.atSeq >= 0
+      ? first.atSeq
+      : null;
+  }
+  return typeof record.atSeq === "number" && Number.isInteger(record.atSeq) && record.atSeq >= 0
+    ? record.atSeq
+    : null;
+}
+
+/**
  * Turn one persisted value into a record the store can use, or null.
  *
  * A record that lost its identity, its session, its question, a known status, or
@@ -110,6 +216,13 @@ export function normalizeAskRecord(value, { keepRunning = false } = {}) {
     value.finishedAt >= 0
       ? value.finishedAt
       : null;
+  const history = [];
+  if (Array.isArray(value.history)) {
+    for (const entry of value.history) {
+      const turn = normalizeAskTurn(entry);
+      if (turn !== null) history.push(turn);
+    }
+  }
   return {
     version: 1,
     id,
@@ -133,6 +246,37 @@ export function normalizeAskRecord(value, { keepRunning = false } = {}) {
         : null,
     startedAt,
     finishedAt,
+    history,
+  };
+}
+
+/**
+ * The fields of one settled turn written to storage.
+ *
+ * Kept explicit for the same reason as the record: a later in-memory field
+ * must not start leaking into the document just because it exists.
+ */
+export function persistedAskTurn(turn) {
+  return {
+    question: turn.question,
+    answer: typeof turn.answer === "string" ? turn.answer : "",
+    reasoning: typeof turn.reasoning === "string" ? turn.reasoning : "",
+    provider: typeof turn.provider === "string" ? turn.provider : "",
+    model: typeof turn.model === "string" ? turn.model : "",
+    effort: typeof turn.effort === "string" ? turn.effort : "",
+    effortName: typeof turn.effortName === "string" ? turn.effortName : "",
+    usage: isPlainObject(turn.usage) ? turn.usage : null,
+    status: turn.status,
+    error: typeof turn.error === "string" ? turn.error : null,
+    atSeq:
+      typeof turn.atSeq === "number" && Number.isInteger(turn.atSeq) && turn.atSeq >= 0
+        ? turn.atSeq
+        : null,
+    startedAt: turn.startedAt,
+    finishedAt:
+      typeof turn.finishedAt === "number" && Number.isFinite(turn.finishedAt)
+        ? turn.finishedAt
+        : null,
   };
 }
 
@@ -169,6 +313,9 @@ export function persistedAskRecord(record) {
       typeof record.finishedAt === "number" && Number.isFinite(record.finishedAt)
         ? record.finishedAt
         : null,
+    history: Array.isArray(record.history)
+      ? record.history.map(persistedAskTurn)
+      : [],
   };
 }
 

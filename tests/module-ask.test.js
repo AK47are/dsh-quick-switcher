@@ -6,6 +6,7 @@ import {
   ASK_TRIGGERS,
   askSuffixOf,
   askTriggerOf,
+  canFollowUp,
   createAskActions,
   createAskUi,
   createAskView,
@@ -46,6 +47,8 @@ function keyState(overrides = {}) {
     canCopy: true,
     canRegenerate: true,
     canFork: true,
+    canFollowUp: true,
+    canReset: true,
     isForking: false,
     ...overrides,
   };
@@ -74,9 +77,11 @@ function fakeStore(initial = [], options = {}) {
   const records = new Map(initial.map((item) => [item.id, item]));
   const store = {
     calls: [],
+    appended: [],
     aborted: [],
     stopped: [],
     regenerated: [],
+    resets: [],
     asked: [],
     records,
     subscribe() {
@@ -112,6 +117,28 @@ function fakeStore(initial = [], options = {}) {
       store.calls.push({ sessionId, question, context });
       return created;
     },
+    append(sessionId, id, question, context) {
+      const current = records.get(id);
+      if (current === null || current === undefined) return null;
+      const previous = {
+        ...current,
+        // The settled turn keeps the fields the transcript renders.
+        history: [],
+      };
+      const created = {
+        ...current,
+        question,
+        answer: "",
+        reasoning: "",
+        status: "running",
+        startedAt: 1,
+        finishedAt: null,
+        history: [...(current.history ?? []), previous],
+      };
+      records.set(id, created);
+      store.appended.push({ sessionId, id, question, context });
+      return created;
+    },
     abortSession(sessionId) {
       store.aborted.push(sessionId);
     },
@@ -121,6 +148,18 @@ function fakeStore(initial = [], options = {}) {
     },
     regenerate(sessionId, id) {
       store.regenerated.push({ sessionId, id });
+      return true;
+    },
+    reset(sessionId, id) {
+      store.resets.push({ sessionId, id });
+      const current = records.get(id);
+      if (current !== null && current !== undefined) {
+        const first =
+          Array.isArray(current.history) && current.history[0]?.question
+            ? current.history[0].question
+            : current.question;
+        records.set(id, { ...current, question: first, history: [] });
+      }
       return true;
     },
   };
@@ -135,13 +174,15 @@ function panelOf(overrides = {}) {
     query: "",
     notifications: 0,
     queries: [],
+    queryOptions: [],
     errors: [],
     closed: [],
     notify() {
       this.notifications += 1;
     },
-    setQuery(query) {
+    setQuery(query, options) {
       this.queries.push(query);
+      this.queryOptions.push(options ?? null);
     },
     setError(text) {
       this.errors.push(text);
@@ -162,6 +203,8 @@ function actionSpy() {
     stop: (item) => calls.push(`stop:${item.id}`),
     regenerate: (item) => calls.push(`regenerate:${item.id}`),
     fork: (item) => calls.push(`fork:${item.id}`),
+    followUp: (item) => calls.push(`followUp:${item.id}`),
+    reset: (item) => calls.push(`reset:${item.id}`),
   };
 }
 
@@ -211,16 +254,20 @@ test("the letter actions keep their eligibility rules", () => {
   assert.equal(detailKeyAction(press({ key: "s" }), keyState()), null);
   assert.equal(detailKeyAction(press({ key: "c" }), keyState()), "copy");
   assert.equal(detailKeyAction(press({ key: "c" }), keyState({ canCopy: false })), null);
-  assert.equal(detailKeyAction(press({ key: "r" }), keyState()), "regenerate");
-  assert.equal(detailKeyAction(press({ key: "r" }), keyState({ canRegenerate: false })), null);
+  assert.equal(detailKeyAction(press({ key: "x" }), keyState()), "regenerate");
+  assert.equal(detailKeyAction(press({ key: "x" }), keyState({ canRegenerate: false })), null);
+  assert.equal(detailKeyAction(press({ key: "r" }), keyState()), "reset");
+  assert.equal(detailKeyAction(press({ key: "r" }), keyState({ canReset: false })), null);
   assert.equal(detailKeyAction(press({ key: "f" }), keyState()), "fork");
   assert.equal(detailKeyAction(press({ key: "f" }), keyState({ canFork: false })), null);
   assert.equal(detailKeyAction(press({ key: "f" }), keyState({ isForking: true })), null);
+  assert.equal(detailKeyAction(press({ key: "a" }), keyState()), "followUp");
+  assert.equal(detailKeyAction(press({ key: "a" }), keyState({ canFollowUp: false })), null);
 });
 
 test("the locked input keeps the other letters as letters", () => {
   const locked = keyState({ isEditable: true, isRunning: true });
-  for (const key of ["c", "r", "f", "s"]) {
+  for (const key of ["c", "r", "f", "s", "a", "x"]) {
     assert.equal(detailKeyAction(press({ key }), locked), null);
   }
 });
@@ -235,7 +282,7 @@ test("a held, composing, or chorded key belongs to the browser", () => {
 });
 
 test("unknown keys and malformed input are ignored", () => {
-  assert.equal(detailKeyAction(press({ key: "x" }), keyState()), null);
+  assert.equal(detailKeyAction(press({ key: "z" }), keyState()), null);
   assert.equal(detailKeyAction(press({ key: "Enter" }), keyState()), null);
   assert.equal(detailKeyAction(null, keyState()), null);
   assert.equal(detailKeyAction(press(), null), null);
@@ -334,7 +381,7 @@ test("?text puts the ask row first and sends the whole text", () => {
   assert.ok(panel.notifications > 0);
 
   const detail = view.view({ text: "hello world" }, panel);
-  assert.deepEqual(detail.content, { kind: "ask", props: { id: "r1" } });
+  assert.deepEqual(detail.content, { kind: "ask", props: { id: "r1", followUp: false } });
 });
 
 test("a question asked with a compatibility mark keeps that mark", () => {
@@ -362,7 +409,7 @@ test("a question asked with a trailing mark keeps it at the end", () => {
   assert.equal(store.calls[0].question, "hello");
 
   const detail = view.view({ text: "hello" }, panel);
-  assert.deepEqual(detail.content, { kind: "ask", props: { id: "r1" } });
+  assert.deepEqual(detail.content, { kind: "ask", props: { id: "r1", followUp: false } });
 });
 
 test("opening a history row from a suffix query keeps the mark at the end", () => {
@@ -462,8 +509,8 @@ test("a history row opens the detail, and back restores the list", () => {
   assert.equal(panel.notifications, 1);
 
   const detail = view.view({ text: "why?" }, panel);
-  assert.deepEqual(detail.content, { kind: "ask", props: { id: "r1" } });
-  assert.deepEqual(detail.footer, { kind: "ask", props: { id: "r1" } });
+  assert.deepEqual(detail.content, { kind: "ask", props: { id: "r1", followUp: false } });
+  assert.deepEqual(detail.footer, { kind: "ask", props: { id: "r1", followUp: false } });
   assert.equal(detail.inputLocked, true);
   assert.equal(typeof detail.back, "function");
   assert.deepEqual(detail.rows, []);
@@ -543,7 +590,7 @@ test("the detail keydown routes letters and reads the live record", () => {
   assert.equal(detail.keydown(press({ key: "c" }), panelOf()), true);
   assert.deepEqual(doneSpy.calls, ["copy:r2"]);
   detail = doneView.view({ text: "" }, panelOf());
-  assert.equal(detail.keydown(press({ key: "r" }), panelOf()), true);
+  assert.equal(detail.keydown(press({ key: "x" }), panelOf()), true);
   detail = doneView.view({ text: "" }, panelOf());
   assert.equal(detail.keydown(press({ key: "f" }), panelOf()), true);
   assert.deepEqual(doneSpy.calls, ["copy:r2", "regenerate:r2", "fork:r2"]);
@@ -559,6 +606,167 @@ test("the detail keydown routes letters and reads the live record", () => {
   for (const key of ["c", "r", "f", "s"]) {
     assert.equal(detail.keydown(press({ key, target: editable }), panelOf()), false);
   }
+});
+
+test("a settled answer offers the follow-up key", () => {
+  const store = fakeStore([
+    record("r1", { question: "why?", answer: "because", status: "done" }),
+  ]);
+  const actions = actionSpy();
+  const { view } = askViewOf({ store, actions });
+  const panel = panelOf({ query: "?why?" });
+  view.view({ text: "" }, panel).rows[0].run();
+  const detail = view.view({ text: "" }, panel);
+  assert.equal(detail.keydown(press({ key: "a" }), panel), true);
+  assert.deepEqual(actions.calls, ["followUp:r1"]);
+});
+
+test("the follow-up mode unlocks the input and sends on Enter", () => {
+  const store = fakeStore([
+    record("r1", { question: "why?", answer: "because", status: "done" }),
+  ]);
+  const panel = panelOf({ query: "?why?" });
+  const { view } = askViewOf({ store });
+  view.view({ text: "" }, panel).rows[0].run();
+  view.followUp(store.find("r1"), panel);
+  assert.deepEqual(panel.queries.at(-1), "?");
+  // The view asks for the caret explicitly; the shell does not infer it from
+  // the content view's lock flag.
+  assert.deepEqual(panel.queryOptions.at(-1), { caret: "end" });
+
+  const following = view.view({ text: "" }, panel);
+  assert.equal(following.inputLocked, false);
+  assert.equal(following.placeholder, "placeholderFollowUp");
+  assert.deepEqual(following.content, { kind: "ask", props: { id: "r1", followUp: true } });
+  assert.deepEqual(following.footer, { kind: "ask", props: { id: "r1", followUp: true } });
+
+  panel.query = "?and then?";
+  assert.equal(following.keydown(press({ key: "Enter" }), panel), true);
+  assert.deepEqual(store.appended, [
+    { sessionId: "s1", id: "r1", question: "and then?", context: "" },
+  ]);
+  assert.deepEqual(panel.queries.at(-1), "?and then?");
+
+  const sent = view.view({ text: "" }, panel);
+  assert.equal(sent.inputLocked, true);
+  assert.deepEqual(sent.content, { kind: "ask", props: { id: "r1", followUp: false } });
+});
+
+test("a bare trigger in follow-up mode sends nothing", () => {
+  const store = fakeStore([
+    record("r1", { question: "why?", answer: "because", status: "done" }),
+  ]);
+  const panel = panelOf({ query: "?why?" });
+  const { view } = askViewOf({ store });
+  view.view({ text: "" }, panel).rows[0].run();
+  view.followUp(store.find("r1"), panel);
+
+  panel.query = "?";
+  const following = view.view({ text: "" }, panel);
+  assert.equal(following.keydown(press({ key: "Enter" }), panel), true);
+  assert.deepEqual(store.appended, []);
+});
+
+test("cancelling a follow-up keeps the detail and restores its question", () => {
+  const store = fakeStore([
+    record("r1", { question: "why?", answer: "because", status: "done" }),
+  ]);
+  const panel = panelOf({ query: "?why?" });
+  const { view } = askViewOf({ store });
+  view.view({ text: "" }, panel).rows[0].run();
+  view.followUp(store.find("r1"), panel);
+
+  panel.query = "?typing";
+  const following = view.view({ text: "" }, panel);
+  // Letters belong to the editable question, not to the detail shortcuts.
+  assert.equal(following.keydown(press({ key: "i" }), panel), false);
+
+  view.back(panel);
+  assert.deepEqual(panel.queries.at(-1), "?why?");
+  const detail = view.view({ text: "" }, panel);
+  assert.equal(detail.inputLocked, true);
+  assert.deepEqual(detail.content, { kind: "ask", props: { id: "r1", followUp: false } });
+});
+
+test("a thread is titled by its first question and timed by its current turn", () => {
+  const store = fakeStore([
+    record("r1", {
+      question: "latest?",
+      answer: "x",
+      status: "done",
+      startedAt: 5000,
+      history: [
+        { question: "first?", answer: "a", status: "done", startedAt: 0, atSeq: 2 },
+      ],
+    }),
+  ]);
+  const { view } = askViewOf({ store });
+  const result = view.view({ text: "" }, panelOf({ now: 6000 }));
+  assert.equal(result.rows[0].title, "first?");
+  assert.equal(result.rows[0].meta[0].text, "time.justNow");
+});
+
+test("Escape goes up one level from the detail", () => {
+  const store = fakeStore([
+    record("r1", { question: "why?", answer: "because", status: "done" }),
+  ]);
+  const panel = panelOf({ query: "?why?" });
+  const { view } = askViewOf({ store });
+  view.view({ text: "" }, panel).rows[0].run();
+
+  const detail = view.view({ text: "" }, panel);
+  assert.equal(detail.keydown(press({ key: "Escape", keyCode: 27 }), panel), true);
+
+  const list = view.view({ text: "why?" }, panel);
+  assert.equal(list.content, undefined);
+  assert.equal(list.rows[0].key, "a:q");
+});
+
+test("Escape cancels a follow-up and stays in the detail", () => {
+  const store = fakeStore([
+    record("r1", { question: "why?", answer: "because", status: "done" }),
+  ]);
+  const panel = panelOf({ query: "?why?" });
+  const { view } = askViewOf({ store });
+  view.view({ text: "" }, panel).rows[0].run();
+  view.followUp(store.find("r1"), panel);
+
+  panel.query = "?typing";
+  const following = view.view({ text: "" }, panel);
+  assert.equal(following.keydown(press({ key: "Escape", keyCode: 27 }), panel), true);
+
+  assert.deepEqual(panel.queries.at(-1), "?why?");
+  const detail = view.view({ text: "" }, panel);
+  assert.equal(detail.inputLocked, true);
+  assert.deepEqual(detail.content, { kind: "ask", props: { id: "r1", followUp: false } });
+});
+
+test("follow-up is offered only after a settled answer", () => {
+  assert.equal(canFollowUp(record("r1", { status: "done", answer: "x" })), true);
+  assert.equal(canFollowUp(record("r2", { status: "aborted", answer: "x" })), true);
+  assert.equal(canFollowUp(record("r3", { status: "error", answer: "x" })), true);
+  assert.equal(canFollowUp(record("r4", { status: "running", answer: "x" })), false);
+  assert.equal(canFollowUp(record("r5", { status: "done", answer: "  " })), false);
+  assert.equal(canFollowUp(null), false);
+});
+
+test("the reset key acts only on a threaded record", () => {
+  const store = fakeStore([
+    record("r1", {
+      question: "latest",
+      answer: "a",
+      status: "done",
+      history: [{ question: "first", answer: "b", status: "done", startedAt: 0 }],
+    }),
+  ]);
+  const actions = actionSpy();
+  const { view } = askViewOf({ store, actions });
+  const panel = panelOf();
+  view.view({ text: "" }, panel).rows[0].run();
+
+  const detail = view.view({ text: "" }, panel);
+  assert.equal(detail.keydown(press({ key: "r" }), panel), true);
+  assert.deepEqual(actions.calls, ["reset:r1"]);
 });
 
 test("the view asks the store for the session it shows", () => {
@@ -720,6 +928,48 @@ test("stop and regenerate name the record they act on", () => {
   actions.regenerate(record("r2"));
   assert.deepEqual(store.stopped, [{ sessionId: "s1", id: "r1" }]);
   assert.deepEqual(store.regenerated, [{ sessionId: "s1", id: "r2" }]);
+});
+
+test("regenerating reseeds the locked question after a thread reset", async () => {
+  const store = fakeStore([
+    record("r1", { question: "first?", answer: "a", status: "done" }),
+  ]);
+  const panel = panelOf();
+  const reseeds = [];
+  const actions = createAskActions({
+    api: { t, services: {} },
+    store,
+    ui: createAskUi(fakeTimer()),
+    panel,
+    back() {},
+    reseed: (latest, target) => reseeds.push({ question: latest.question, target }),
+  });
+  await actions.regenerate(record("r1"));
+  assert.equal(reseeds.length, 1);
+  assert.equal(reseeds[0].question, "first?");
+  assert.equal(reseeds[0].target, panel);
+});
+
+test("resetting a thread reseeds the first question", async () => {
+  const history = [{ question: "first?", answer: "a", status: "done", startedAt: 0 }];
+  const store = fakeStore([
+    record("r1", { question: "latest?", answer: "b", status: "done", history }),
+  ]);
+  const panel = panelOf();
+  const reseeds = [];
+  const actions = createAskActions({
+    api: { t, services: {} },
+    store,
+    ui: createAskUi(fakeTimer()),
+    panel,
+    back() {},
+    reseed: (latest, target) => reseeds.push({ question: latest.question, target }),
+  });
+  await actions.reset(record("r1", { history }));
+  assert.deepEqual(store.resets, [{ sessionId: "s1", id: "r1" }]);
+  assert.equal(reseeds.length, 1);
+  assert.equal(reseeds[0].question, "first?");
+  assert.equal(reseeds[0].target, panel);
 });
 
 test("fork opens the child session and closes without restoring focus", async () => {

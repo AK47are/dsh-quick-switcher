@@ -4,8 +4,10 @@ import React from "react";
 import * as primitives from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   canCopy,
+  canFollowUp,
   canFork,
   canRegenerate,
+  canReset,
   displayReasoning,
   isRunning,
   reasoningSummary,
@@ -130,18 +132,61 @@ function markdownLabels(t) {
  * share one hint language and the panel font instead of the monospace `kbd`
  * default.
  */
-function ActionButton({ label, keyLabel, shortcut, onClick, disabled }) {
+function ActionButton({ key, label, keyLabel, shortcut, onClick, disabled }) {
   return h(
     "button",
     {
+      key,
       type: "button",
       className: "dqs-ask-btn",
       disabled: disabled === true,
       "aria-keyshortcuts": shortcut,
       onClick,
     },
-    h("kbd", { className: "dqs-keycap" }, keyLabel),
+    keyLabel === null || keyLabel === undefined
+      ? null
+      : h("kbd", { className: "dqs-keycap" }, keyLabel),
     h("span", null, label),
+  );
+}
+
+/**
+ * One settled exchange shown above the live turn.
+ *
+ * Prior answers render as plain Markdown, not a live region: only the current
+ * answer streams. A stopped or failed turn keeps its badge and error so the
+ * transcript does not read as if every earlier question was answered fully.
+ *
+ * This is a plain element builder rather than a component because the detail
+ * already owns the transcript's state and the test harness renders the tree
+ * synchronously.
+ */
+function askTurnElement(turn, t, labels, key) {
+  const labelKey = statusLabelKey(turn);
+  const answer = typeof turn.answer === "string" ? turn.answer : "";
+  return h(
+    "div",
+    { key, className: "dqs-ask-turn" },
+    h(
+      "div",
+      { className: "dqs-ask-turn-head" },
+      h(
+        "span",
+        { className: "dqs-ask-turn-question" },
+        t("askTurnQuestion", { question: turn.question }),
+      ),
+      labelKey === null ? null : h("span", { className: "dqs-ask-badge" }, t(labelKey)),
+    ),
+    answer === ""
+      ? h("span", { className: "dqs-ask-meta" }, t("askEmptyAnswer"))
+      : h(primitives.MarkdownText, {
+          text: answer,
+          streaming: false,
+          labels,
+        }),
+    turn.error === null || turn.error === undefined
+      ? null
+      : h("div", { className: "dqs-ask-turn-error" }, turn.error),
   );
 }
 
@@ -239,6 +284,8 @@ export function AskDetail({ descriptor, instance, t }) {
   // Reasoning arrives before, between, and after answer chunks; only the
   // display form matters here, so a signature-only prefix counts as empty.
   const reasoning = record === null ? "" : displayReasoning(record.reasoning);
+  const history =
+    record === null || !Array.isArray(record.history) ? [] : record.history;
 
   const scrollRef = React.useRef(null);
   const followRef = React.useRef(true);
@@ -259,7 +306,7 @@ export function AskDetail({ descriptor, instance, t }) {
     const node = scrollRef.current;
     if (node === null || !followRef.current) return;
     node.scrollTop = node.scrollHeight;
-  }, [answer, reasoning, status]);
+  }, [answer, reasoning, status, history.length]);
 
   if (record === null) return null;
 
@@ -335,6 +382,13 @@ export function AskDetail({ descriptor, instance, t }) {
       "aria-label": t("askAnswerLabel"),
       onScroll,
     },
+    history.length === 0
+      ? null
+      : h(
+          "div",
+          { className: "dqs-ask-history" },
+          history.map((turn, index) => askTurnElement(turn, t, labels, `turn-${String(index)}`)),
+        ),
     badges.length === 0
       ? null
       : h("div", { className: "dqs-ask-status" }, badges),
@@ -382,6 +436,7 @@ export function AskDetail({ descriptor, instance, t }) {
  */
 export function AskFooter({ descriptor, instance, panel, t }) {
   const id = descriptor?.props?.id ?? null;
+  const followUpMode = descriptor?.props?.followUp === true;
   const record = useAskRecord(instance, id);
   const ui = useAskUi(instance);
   const actions =
@@ -397,11 +452,54 @@ export function AskFooter({ descriptor, instance, panel, t }) {
 
   if (record === null || actions === null || actions === undefined) return null;
 
+  // The follow-up input is the panel's own input, so this bar only explains
+  // Enter and offers the way back; send stays on the key the panel already
+  // handles. The typed text lives in the shell, not in this descriptor.
+  if (followUpMode) {
+    return h(
+      "div",
+      { className: "dqs-ask-footer" },
+      h(
+        "div",
+        { className: "dqs-ask-actions" },
+        h(
+          "span",
+          { className: "dqs-ask-hint" },
+          h("kbd", { className: "dqs-keycap" }, "Enter"),
+          t("hintAskSend"),
+        ),
+        ActionButton({
+          key: "cancelFollowUp",
+          label: t("askFollowUpCancel"),
+          keyLabel: null,
+          onClick: () => actions.back(panel),
+        }),
+      ),
+      h(
+        "span",
+        { className: "dqs-ask-hint" },
+        h("kbd", { className: "dqs-keycap" }, "Esc"),
+        t("askBack"),
+      ),
+    );
+  }
+
   const running = isRunning(record);
   const buttons = [];
+  if (!running && canFollowUp(record)) {
+    buttons.push(
+      ActionButton({
+        key: "followUp",
+        label: t("askFollowUp"),
+        keyLabel: "A",
+        shortcut: "a",
+        onClick: () => actions.followUp(record),
+      }),
+    );
+  }
   if (running) {
     buttons.push(
-      h(ActionButton, {
+      ActionButton({
         key: "stop",
         label: t("askStop"),
         keyLabel: "S",
@@ -417,7 +515,7 @@ export function AskFooter({ descriptor, instance, panel, t }) {
         ? t("askCopyFailed")
         : t("askCopy");
     buttons.push(
-      h(ActionButton, {
+      ActionButton({
         key: "copy",
         label,
         keyLabel: "C",
@@ -430,18 +528,31 @@ export function AskFooter({ descriptor, instance, panel, t }) {
   }
   if (!running && canRegenerate(record)) {
     buttons.push(
-      h(ActionButton, {
+      ActionButton({
         key: "regenerate",
         label: t("askRegenerate"),
+        keyLabel: "X",
+        shortcut: "x",
+        onClick: () => actions.regenerate(record),
+      }),
+    );
+  }
+  if (!running && canReset(record)) {
+    buttons.push(
+      ActionButton({
+        key: "reset",
+        label: t("askReset"),
         keyLabel: "R",
         shortcut: "r",
-        onClick: () => actions.regenerate(record),
+        onClick: () => {
+          void actions.reset(record);
+        },
       }),
     );
   }
   if (!running && canFork(record)) {
     buttons.push(
-      h(ActionButton, {
+      ActionButton({
         key: "fork",
         label: ui.forking ? t("askForking") : t("askFork"),
         keyLabel: "F",
@@ -454,7 +565,7 @@ export function AskFooter({ descriptor, instance, panel, t }) {
     );
   }
   buttons.push(
-    h(ActionButton, {
+    ActionButton({
       key: "back",
       label: t("askBack"),
       keyLabel: "I",
@@ -473,7 +584,7 @@ export function AskFooter({ descriptor, instance, panel, t }) {
       "span",
       { className: "dqs-ask-hint" },
       h("kbd", { className: "dqs-keycap" }, "Esc"),
-      t("hintClose"),
+      t("askBack"),
     ),
   );
 }

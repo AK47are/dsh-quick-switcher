@@ -1,6 +1,7 @@
 /* Client-side side-question store: the host owns the records, this mirrors them. */
 
 import {
+  ASK_APPEND_PATH,
   ASK_CLEAR_PATH,
   ASK_EVENTS,
   ASK_EVENTS_PATH,
@@ -8,6 +9,7 @@ import {
   ASK_PATH,
   ASK_RECORDS_PATH,
   ASK_REGENERATE_PATH,
+  ASK_RESET_PATH,
   ASK_STOP_PATH,
   ASK_USAGE_PATH,
   FORK_PATH,
@@ -18,6 +20,8 @@ import {
   ASK_MAX_PER_SESSION_DEFAULT,
   ASK_MAX_PER_SESSION_LIMIT,
   ASK_RECORD_LIMIT_DEFAULT_BYTES,
+  askRecordTitle,
+  askTurnOf,
   normalizeAskRecord,
   readAskConcurrency,
   readAskRecordLimit,
@@ -214,7 +218,7 @@ function settledSummary(record) {
     id: record.id,
     sessionId: record.sessionId,
     status: record.status,
-    question: record.question,
+    question: askRecordTitle(record),
     finishedAt: record.finishedAt,
   };
 }
@@ -426,6 +430,7 @@ export function createAskStore({
       atSeq: null,
       startedAt: now(),
       finishedAt: null,
+      history: [],
     };
   }
 
@@ -623,6 +628,29 @@ export function createAskStore({
     }
   }
 
+  /**
+   * Open one follow-up turn on the same record before the host confirms it.
+   *
+   * The previous turn moves into `history` exactly as the host will move it, so
+   * the transcript shows the question the user just read while the new answer
+   * streams into the top-level fields. The host response replaces both when it
+   * arrives; a refusal leaves the new turn in the error state with the earlier
+   * exchange still readable.
+   */
+  async function sendAppend(record, context) {
+    try {
+      const response = await request(ASK_APPEND_PATH, postInit(bodyOf(record, context)));
+      const payload = await payloadOf(response);
+      if (payload?.record !== undefined) applyHostRecord(payload.record);
+      persistNow();
+    } catch (error) {
+      failRecord(record.id, error);
+    } finally {
+      pending.delete(record.id);
+      publishActivity();
+    }
+  }
+
   function ask(sessionId, question, context) {
     if (typeof sessionId !== "string" || sessionId === "") return null;
     const text = String(question ?? "").trim();
@@ -637,6 +665,53 @@ export function createAskStore({
     publishActivity();
     void sendAsk(record, context);
     return record;
+  }
+
+  /**
+   * Append one question to an existing thread.
+   *
+   * The record keeps its identity and position in the list while its top-level
+   * turn becomes the new one. A running turn is refused: the host allows one
+   * task per record and the user must stop it first.
+   */
+  function append(sessionId, id, question, context) {
+    const index = items.findIndex((item) => item.id === id);
+    if (index < 0) return null;
+    const record = items[index];
+    if (record.sessionId !== sessionId) return null;
+    if (record.status === "running") return null;
+    const text = String(question ?? "").trim();
+    if (text === "") return null;
+    if (!canAsk(sessionId)) return null;
+    const next = {
+      ...record,
+      question: text,
+      answer: "",
+      reasoning: "",
+      // A follow-up is a new request: the attachment switch and the model
+      // choice are read now, exactly like a fresh ask or a regenerate.
+      includeAttachments: includeAttachments() !== false,
+      choice: captureChoice(),
+      provider: "",
+      model: "",
+      effort: "",
+      effortName: "",
+      usage: null,
+      status: "running",
+      error: null,
+      atSeq: null,
+      startedAt: now(),
+      finishedAt: null,
+      history: [...(Array.isArray(record.history) ? record.history : []), askTurnOf(record)],
+    };
+    items[index] = next;
+    pending.add(id);
+    recount();
+    emit();
+    persistNow();
+    publishActivity();
+    void sendAppend(next, context);
+    return next;
   }
 
   function canAsk(sessionId) {
@@ -656,15 +731,47 @@ export function createAskStore({
     if (record === null || record.sessionId !== sessionId) return false;
     if (record.status === "running") return false;
     const since = now();
-    const response = await request(
-      ASK_REGENERATE_PATH,
-      postInit(regenerateBody(record, context)),
-    );
-    const payload = await payloadOf(response);
-    if (payload?.record !== undefined) applyHostRecord(payload.record, { since });
-    persistNow();
-    publishActivity();
-    return true;
+    // A refresh while this request is in flight would replay the old settled
+    // turn over the reset the host is about to return.
+    pending.add(id);
+    try {
+      const response = await request(
+        ASK_REGENERATE_PATH,
+        postInit(regenerateBody(record, context)),
+      );
+      const payload = await payloadOf(response);
+      if (payload?.record !== undefined) applyHostRecord(payload.record, { since });
+      persistNow();
+      return true;
+    } finally {
+      pending.delete(id);
+      publishActivity();
+    }
+  }
+
+  /**
+   * Reset the whole thread to its first question through the host.
+   *
+   * The client only names the record and supplies the current preferences; the
+   * host owns the snapshot and the history reset, so a second window sees the
+   * same result.
+   */
+  async function reset(sessionId, id, context) {
+    const record = find(id);
+    if (record === null || record.sessionId !== sessionId) return false;
+    if (record.status === "running") return false;
+    const since = now();
+    pending.add(id);
+    try {
+      const response = await request(ASK_RESET_PATH, postInit(regenerateBody(record, context)));
+      const payload = await payloadOf(response);
+      if (payload?.record !== undefined) applyHostRecord(payload.record, { since });
+      persistNow();
+      return true;
+    } finally {
+      pending.delete(id);
+      publishActivity();
+    }
   }
 
   async function stop(sessionId, id) {
@@ -728,6 +835,12 @@ export function createAskStore({
     const seen = new Set();
     for (const value of records) {
       const local = value !== null && typeof value === "object" ? find(value.id) : null;
+      // A pending create, append, or regenerate is newer than the list: the
+      // host list may still carry the settled turn from before that request.
+      if (value?.id !== undefined && pending.has(value.id)) {
+        seen.add(value.id);
+        continue;
+      }
       // The list is written on the host's slower persistence clock, while the
       // event channel carries every delta. For a record that is still running
       // on both sides, the live local copy is newer; a list snapshot must not
@@ -840,6 +953,7 @@ export function createAskStore({
 
   return {
     ask,
+    append,
     canAsk,
     caps: () => readCaps(),
     clearRecords,
@@ -856,6 +970,7 @@ export function createAskStore({
     records: () => items.slice(),
     refresh,
     regenerate,
+    reset,
     runningCount,
     stop,
     subscribe(listener) {

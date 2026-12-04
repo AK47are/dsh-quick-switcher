@@ -1,6 +1,7 @@
 /* Host-side side-question tasks and the single event channel they publish on. */
 
 import { ASK_EVENTS, UNLOADED_MESSAGE } from "./shared.js";
+import { askRecordTitle } from "./record.js";
 
 /** Write rate while an answer streams; every chunk still lands in memory. */
 export const ASK_PERSIST_MS = 1000;
@@ -36,7 +37,9 @@ export function settledSummary(record) {
     id: record.id,
     sessionId: record.sessionId,
     status: record.status,
-    question: record.question,
+    // The title is the first question; a follow-up must not rename the row in
+    // a notification that points at the whole thread.
+    question: askRecordTitle(record),
     finishedAt: record.finishedAt,
   };
 }

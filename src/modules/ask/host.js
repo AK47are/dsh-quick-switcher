@@ -21,17 +21,22 @@ import {
   ASK_MAX_CONCURRENT_LIMIT,
   ASK_MAX_PER_SESSION_DEFAULT,
   ASK_MAX_PER_SESSION_LIMIT,
+  askRecordAtSeq,
+  askRecordTitle,
+  askTurnOf,
   readAskConcurrency,
   readAskRecordLimit,
 } from "./record.js";
 import { createAskRecords, isAskRecordId, newAskRecordId } from "./records.js";
 import {
+  ASK_APPEND_PATH,
   ASK_CLEAR_PATH,
   ASK_EVENTS_PATH,
   ASK_MIGRATE_PATH,
   ASK_PATH,
   ASK_RECORDS_PATH,
   ASK_REGENERATE_PATH,
+  ASK_RESET_PATH,
   ASK_STOP_PATH,
   ASK_USAGE_PATH,
   FORK_PATH,
@@ -44,6 +49,15 @@ const OUTPUT_TOKEN_RESERVE = 4096;
 const CHARS_PER_TOKEN = 2.5;
 const MAX_LIVE_CHARS = 1000000;
 const MAX_MIGRATED_RECORDS = 5000;
+/**
+ * How many frozen first-turn snapshots the host keeps in memory.
+ *
+ * A frozen snapshot is the whole model-visible history at the first question,
+ * so it is far larger than a record. The cap is a memory guard, not a thread
+ * limit: an evicted snapshot is re-frozen from the current session on the next
+ * follow-up, which is also what happens after a host restart.
+ */
+const MAX_FROZEN_SNAPSHOTS = 32;
 const LIVE_STATE_OPEN = "<LIVE_SESSION_STATE>";
 const LIVE_STATE_CLOSE = "</LIVE_SESSION_STATE>";
 const LIVE_TEXT_OPEN = "[LIVE_SESSION_STATE_OPEN]";
@@ -58,6 +72,7 @@ const SIDE_QUESTION_PREAMBLE = [
 
 export default defineHostModule("ask", (api) => {
   const live = createLiveState();
+  const snapshots = createFrozenSnapshots();
   const records = createAskRecords({ get: api.get, log: api.log });
   const jobs = createAskJobs({
     records,
@@ -73,11 +88,15 @@ export default defineHostModule("ask", (api) => {
     llm: api.llm,
     sessionController: api.sessionController,
   };
-  const deps = { ctx, records, jobs, live };
+  const deps = { ctx, records, jobs, live, snapshots };
 
   return {
     routes: [
       { path: ASK_PATH, handler: (request, response) => askRoute(deps, request, response) },
+      {
+        path: ASK_APPEND_PATH,
+        handler: (request, response) => appendRoute(deps, request, response),
+      },
       {
         path: ASK_RECORDS_PATH,
         handler: (request, response) => recordsRoute(deps, request, response),
@@ -91,6 +110,7 @@ export default defineHostModule("ask", (api) => {
         path: ASK_REGENERATE_PATH,
         handler: (request, response) => regenerateRoute(deps, request, response),
       },
+      { path: ASK_RESET_PATH, handler: (request, response) => resetRoute(deps, request, response) },
       { path: ASK_CLEAR_PATH, handler: (request, response) => clearRoute(deps, request, response) },
       { path: ASK_USAGE_PATH, handler: (request, response) => usageRoute(deps, request, response) },
       {
@@ -127,6 +147,7 @@ export default defineHostModule("ask", (api) => {
     ],
     dispose() {
       live.clear();
+      snapshots.clear();
       // The final record writes must finish before the record store stops
       // accepting them; the host process stays alive past this teardown.
       void jobs
@@ -136,6 +157,74 @@ export default defineHostModule("ask", (api) => {
     },
   };
 });
+
+/**
+ * Keep the first-turn snapshot of a thread for its follow-ups.
+ *
+ * The messages are the ones the first request actually sent (trimmed to that
+ * model's window), so a follow-up replays the exact premise instead of reading
+ * the main session again. Insertion order is the eviction order: the oldest
+ * thread loses its frozen copy first, and the next follow-up re-freezes.
+ */
+function createFrozenSnapshots() {
+  /** @type {Map<string, { sessionId: string, atSeq: number, messages: object[] }>} */
+  const entries = new Map();
+  return {
+    get(id) {
+      return entries.get(id) ?? null;
+    },
+    set(id, value) {
+      entries.delete(id);
+      // Keep the array private to the cache: a provider adapter or the
+      // follow-up builder must not be able to splice the frozen premise.
+      entries.set(id, { ...value, messages: [...value.messages] });
+      while (entries.size > MAX_FROZEN_SNAPSHOTS) {
+        const oldest = entries.keys().next().value;
+        if (oldest === undefined) break;
+        entries.delete(oldest);
+      }
+    },
+    delete(id) {
+      entries.delete(id);
+    },
+    clear() {
+      entries.clear();
+    },
+  };
+}
+
+/**
+ * Read the frozen first-turn snapshot for one thread, or freeze the current one.
+ *
+ * A cached copy is authoritative while the host process lives. When it is gone
+ * (restart or eviction), the first question is read from the current session
+ * once and becomes the new premise for this and later turns. The caller has
+ * already checked that the session is live.
+ */
+function ensureFrozenSnapshot(
+  { ctx, live, snapshots },
+  record,
+  context,
+  includeAttachments,
+  contextWindow,
+) {
+  const cached = snapshots.get(record.id);
+  if (cached !== null && cached.sessionId === record.sessionId) return cached;
+  const snapshot = snapshotContext(
+    ctx.agents.get(record.sessionId),
+    askRecordTitle(record) || record.question,
+    context,
+    live.snapshot(record.sessionId),
+    { includeAttachments, contextWindow },
+  );
+  const frozen = {
+    sessionId: record.sessionId,
+    atSeq: snapshot.atSeq,
+    messages: snapshot.messages,
+  };
+  snapshots.set(record.id, frozen);
+  return frozen;
+}
 
 /** Reject a route called with the wrong method. */
 function requireMethod(request, response, method) {
@@ -205,7 +294,7 @@ function readRecordId(value) {
  * request finishes. The record is written before the task starts, and the cap is
  * checked again synchronously in `jobs.start`, which is the authoritative gate.
  */
-async function askRoute({ ctx, records, jobs, live }, request, response) {
+async function askRoute({ ctx, records, jobs, live, snapshots }, request, response) {
   if (!requireMethod(request, response, "POST")) return;
   if (!requireOrigin(request, response)) return;
   const body = await readObjectBody(request, response);
@@ -271,12 +360,20 @@ async function askRoute({ ctx, records, jobs, live }, request, response) {
     atSeq: snapshot.atSeq,
     startedAt: Date.now(),
     finishedAt: null,
+    // A thread starts with no earlier exchanges; appending moves the settled
+    // turn here and resets the top-level fields for the new question.
+    history: [],
   };
   try {
     await records.put(record);
   } catch (error) {
     return sendJson(response, 500, { error: messageOf(error) });
   }
+  snapshots.set(record.id, {
+    sessionId,
+    atSeq: snapshot.atSeq,
+    messages: snapshot.messages,
+  });
   const started = jobs.start({
     record,
     messages: snapshot.messages,
@@ -285,6 +382,7 @@ async function askRoute({ ctx, records, jobs, live }, request, response) {
     caps,
   });
   if (!started) {
+    snapshots.delete(record.id);
     await records.remove(record.id).catch(() => {});
     return sendJson(response, 409, { error: concurrencyMessage(caps) });
   }
@@ -332,13 +430,14 @@ async function stopRoute({ records, jobs }, request, response) {
 }
 
 /**
- * Reset one settled record and run it again on the host.
+ * Reset one threaded record to its first question and run it again.
  *
- * The model, level, attachment switch, caps, and pending-card background are read
- * from this request, not replayed from the first attempt. The record keeps its id
- * and position; only its attempt state is cleared.
+ * This is the destructive reset (the detail's X action): every settled turn is
+ * dropped, the question returns to the thread title, and the snapshot is read
+ * fresh. Per-request preferences are read from this request, not replayed from
+ * the first attempt. The record keeps its id and position.
  */
-async function regenerateRoute({ ctx, records, jobs, live }, request, response) {
+async function resetRoute({ ctx, records, jobs, live, snapshots }, request, response) {
   if (!requireMethod(request, response, "POST")) return;
   if (!requireOrigin(request, response)) return;
   const body = await readObjectBody(request, response);
@@ -372,17 +471,27 @@ async function regenerateRoute({ ctx, records, jobs, live }, request, response) 
     return sendJson(response, choice.status, { error: choice.error });
   }
   const selection = choice.selection;
+  // A reset starts the whole exchange again from the first question. The first
+  // question may sit in history after a follow-up, and the snapshot is read
+  // fresh because this is a new attempt, not a continuation of the frozen
+  // premise.
+  const firstQuestion = askRecordTitle(record) || record.question;
   let snapshot;
   try {
-    snapshot = snapshotContext(agent, record.question, context, live.snapshot(record.sessionId), {
+    snapshot = snapshotContext(agent, firstQuestion, context, live.snapshot(record.sessionId), {
       includeAttachments,
       contextWindow: selection.contextWindow,
     });
   } catch (error) {
     return sendJson(response, snapshotStatusOf(error), { error: messageOf(error) });
   }
-  const previous = { ...record };
+  const previous = {
+    ...record,
+    history: Array.isArray(record.history) ? record.history : [],
+  };
   Object.assign(record, {
+    question: firstQuestion,
+    history: [],
     answer: "",
     reasoning: "",
     includeAttachments,
@@ -403,9 +512,115 @@ async function regenerateRoute({ ctx, records, jobs, live }, request, response) 
     Object.assign(record, previous);
     return sendJson(response, 500, { error: messageOf(error) });
   }
+  snapshots.set(record.id, {
+    sessionId: record.sessionId,
+    atSeq: snapshot.atSeq,
+    messages: snapshot.messages,
+  });
   const started = jobs.start({
     record,
     messages: snapshot.messages,
+    selection,
+    limit,
+    caps,
+  });
+  if (!started) {
+    snapshots.delete(record.id);
+    Object.assign(record, previous);
+    await records.put(record).catch(() => {});
+    return sendJson(response, 409, { error: concurrencyMessage(caps) });
+  }
+  return sendJson(response, 200, { record });
+}
+
+/**
+ * Regenerate the current turn of a threaded record.
+ *
+ * This is the R action: the earlier turns stay, the current answer and thinking
+ * are cleared, and the model re-answers the current question with the frozen
+ * first-turn snapshot plus the settled history. A single-turn record has no
+ * history, so the frozen messages already end with its question and are sent
+ * unchanged.
+ */
+async function regenerateRoute({ ctx, records, jobs, live, snapshots }, request, response) {
+  if (!requireMethod(request, response, "POST")) return;
+  if (!requireOrigin(request, response)) return;
+  const body = await readObjectBody(request, response);
+  if (body === undefined) return;
+  const id = readRecordId(body.id);
+  if (id === "") return sendJson(response, 400, { error: "id is required" });
+  await records.whenReady();
+  const record = records.get(id);
+  if (record === null) return sendJson(response, 404, { error: "no such side-question record" });
+  if (record.status === "running") {
+    return sendJson(response, 409, { error: "that side question is still running" });
+  }
+  const agent = ctx.agents.get(record.sessionId);
+  if (agent === undefined) {
+    return sendJson(response, 404, { error: "the record's session is not live" });
+  }
+  const context = normalizeContext(body.context);
+  const includeAttachments = body.includeAttachments !== false;
+  const pinned = readPinnedModel(body);
+  if (pinned.ok !== true) {
+    return sendJson(response, 400, { error: "provider and model must be supplied together" });
+  }
+  const effort = readRequestedEffort(body.reasoningEffort);
+  const caps = readCaps(body);
+  const limit = readAskRecordLimit(body.recordLimitBytes);
+  if (!jobs.canStart(record.sessionId, caps)) {
+    return sendJson(response, 409, { error: concurrencyMessage(caps) });
+  }
+  const choice = await resolveCallChoice(ctx, { pinned: pinned.choice, agent, effort });
+  if (choice.ok !== true) {
+    return sendJson(response, choice.status, { error: choice.error });
+  }
+  const selection = choice.selection;
+  let frozen;
+  try {
+    frozen = ensureFrozenSnapshot(
+      { ctx, live, snapshots },
+      record,
+      context,
+      includeAttachments,
+      selection.contextWindow,
+    );
+  } catch (error) {
+    return sendJson(response, snapshotStatusOf(error), { error: messageOf(error) });
+  }
+  const messages = buildRegenerateMessages(frozen, record, includeAttachments);
+  try {
+    trimToBudget(messages, selection.contextWindow);
+  } catch (error) {
+    return sendJson(response, snapshotStatusOf(error), { error: messageOf(error) });
+  }
+  const previous = {
+    ...record,
+    history: Array.isArray(record.history) ? record.history : [],
+  };
+  Object.assign(record, {
+    answer: "",
+    reasoning: "",
+    includeAttachments,
+    choice: choiceOf(pinned.choice, effort),
+    provider: selection.provider,
+    model: selection.model,
+    effort: typeof selection.reasoningEffort === "string" ? selection.reasoningEffort : "",
+    effortName: typeof selection.reasoningEffortName === "string" ? selection.reasoningEffortName : "",
+    usage: null,
+    status: "running",
+    error: null,
+    finishedAt: null,
+  });
+  try {
+    await records.put(record);
+  } catch (error) {
+    Object.assign(record, previous);
+    return sendJson(response, 500, { error: messageOf(error) });
+  }
+  const started = jobs.start({
+    record,
+    messages,
     selection,
     limit,
     caps,
@@ -418,14 +633,141 @@ async function regenerateRoute({ ctx, records, jobs, live }, request, response) 
   return sendJson(response, 200, { record });
 }
 
+/**
+ * Append one question to an existing thread.
+ *
+ * The first-turn snapshot is frozen when the thread starts; a follow-up replays
+ * that exact premise and the settled exchanges, so the main session can keep
+ * moving without changing what the thread is about. If the process no longer
+ * holds the frozen copy (host restart or eviction), the route reads the session
+ * once and re-freezes: refusing the follow-up would strand every old thread.
+ */
+async function appendRoute({ ctx, records, jobs, live, snapshots }, request, response) {
+  if (!requireMethod(request, response, "POST")) return;
+  if (!requireOrigin(request, response)) return;
+  const body = await readObjectBody(request, response);
+  if (body === undefined) return;
+  const id = readRecordId(body.recordId);
+  const sessionId = typeof body.sessionId === "string" ? body.sessionId : "";
+  const question = typeof body.question === "string" ? body.question.trim() : "";
+  if (id === "" || question === "") {
+    return sendJson(response, 400, { error: "recordId and question are required" });
+  }
+  if (question.length > MAX_QUESTION_CHARS) {
+    return sendJson(response, 413, { error: "question is too long" });
+  }
+  const context = normalizeContext(body.context);
+  const includeAttachments = body.includeAttachments !== false;
+  const pinned = readPinnedModel(body);
+  if (pinned.ok !== true) {
+    return sendJson(response, 400, { error: "provider and model must be supplied together" });
+  }
+  const effort = readRequestedEffort(body.reasoningEffort);
+  const caps = readCaps(body);
+  const limit = readAskRecordLimit(body.recordLimitBytes);
+  await records.whenReady();
+  const record = records.get(id);
+  if (record === null) return sendJson(response, 404, { error: "no such side-question record" });
+  if (sessionId !== "" && sessionId !== record.sessionId) {
+    return sendJson(response, 400, { error: "recordId does not belong to sessionId" });
+  }
+  if (record.status === "running") {
+    return sendJson(response, 409, { error: "that side question is still running" });
+  }
+  // A follow-up builds on the answer the client just read; an empty answer has
+  // nothing to continue from, and the detail does not offer the action either.
+  if (typeof record.answer !== "string" || record.answer.trim() === "") {
+    return sendJson(response, 409, { error: "the side question has no answer to follow up on" });
+  }
+  const agent = ctx.agents.get(record.sessionId);
+  if (agent === undefined) {
+    return sendJson(response, 404, { error: "the record's session is not live" });
+  }
+  if (!jobs.canStart(record.sessionId, caps)) {
+    return sendJson(response, 409, { error: concurrencyMessage(caps) });
+  }
+  const choice = await resolveCallChoice(ctx, { pinned: pinned.choice, agent, effort });
+  if (choice.ok !== true) {
+    return sendJson(response, choice.status, { error: choice.error });
+  }
+  const selection = choice.selection;
+  let frozen;
+  try {
+    frozen = ensureFrozenSnapshot(
+      { ctx, live, snapshots },
+      record,
+      context,
+      includeAttachments,
+      selection.contextWindow,
+    );
+  } catch (error) {
+    return sendJson(response, snapshotStatusOf(error), { error: messageOf(error) });
+  }
+  const messages = buildFollowUpMessages(frozen, record, question, includeAttachments);
+  try {
+    trimToBudget(messages, selection.contextWindow);
+  } catch (error) {
+    return sendJson(response, snapshotStatusOf(error), { error: messageOf(error) });
+  }
+  const previous = {
+    ...record,
+    history: Array.isArray(record.history) ? record.history : [],
+  };
+  // Snapshot the settled turn before the reset overwrites its fields. The new
+  // question then becomes the live top-level turn exactly like the first one.
+  record.history = [...previous.history, askTurnOf(record)];
+  Object.assign(record, {
+    question,
+    answer: "",
+    reasoning: "",
+    includeAttachments,
+    choice: choiceOf(pinned.choice, effort),
+    provider: selection.provider,
+    model: selection.model,
+    effort: typeof selection.reasoningEffort === "string" ? selection.reasoningEffort : "",
+    effortName: typeof selection.reasoningEffortName === "string" ? selection.reasoningEffortName : "",
+    usage: null,
+    status: "running",
+    error: null,
+    atSeq: frozen.atSeq,
+    startedAt: Date.now(),
+    finishedAt: null,
+  });
+  try {
+    await records.put(record);
+  } catch (error) {
+    Object.assign(record, previous);
+    return sendJson(response, 500, { error: messageOf(error) });
+  }
+  const started = jobs.start({
+    record,
+    messages,
+    selection,
+    limit,
+    caps,
+  });
+  if (!started) {
+    // Another window may have appended to the same record while this route was
+    // resolving the model. Only roll back the record this request claimed; a
+    // record another task already moved forward must keep its newer turn.
+    if (record.status === "running" && record.question === question) {
+      Object.assign(record, previous);
+      await records.put(record).catch(() => {});
+    }
+    return sendJson(response, 409, { error: concurrencyMessage(caps) });
+  }
+  return sendJson(response, 200, { record });
+}
+
 /** Abort every task, delete every record, and tell the connected pages. */
-async function clearRoute({ records, jobs }, request, response) {
+async function clearRoute({ records, jobs, snapshots }, request, response) {
   if (!requireMethod(request, response, "POST")) return;
   if (!requireOrigin(request, response)) return;
   const body = await readObjectBody(request, response);
   if (body === undefined) return;
   await records.whenReady();
   await jobs.clear();
+  snapshots.clear();
   return sendJson(response, 200, { ok: true });
 }
 
@@ -461,9 +803,9 @@ async function migrateRoute({ records }, request, response) {
 }
 
 /**
- * Fork at the recorded question-time prefix and append the side exchange as one
- * user message. The host reads the question and answer from its own record, so
- * the client only names the record.
+ * Fork at the recorded question-time prefix and append the whole thread as one
+ * user message. The host reads every question and answer from its own record,
+ * so the client only names the record.
  */
 async function forkRoute({ ctx, records }, request, response) {
   if (!requireMethod(request, response, "POST")) return;
@@ -485,13 +827,15 @@ async function forkRoute({ ctx, records }, request, response) {
   if (answer === "") {
     return sendJson(response, 409, { error: "the side question has no answer to fork" });
   }
-  if (answer.length > MAX_ANSWER_CHARS) {
+  const text = forkRecord(record);
+  if (text.length > MAX_ANSWER_CHARS) {
     return sendJson(response, 413, { error: "answer is too large to fork" });
   }
   if (record.status === "running") {
     return sendJson(response, 409, { error: "that side question is still running" });
   }
-  if (typeof record.atSeq !== "number" || record.atSeq < 0) {
+  const atSeq = askRecordAtSeq(record);
+  if (atSeq === null) {
     return sendJson(response, 409, { error: "the side question has no question-time prefix" });
   }
   if (typeof ctx.sessionController?.fork !== "function") {
@@ -503,7 +847,7 @@ async function forkRoute({ ctx, records }, request, response) {
   try {
     const forked = await ctx.sessionController.fork({
       sessionId,
-      atSeq: record.atSeq,
+      atSeq,
     });
     childId = forked?.sessionId;
   } catch (error) {
@@ -521,7 +865,7 @@ async function forkRoute({ ctx, records }, request, response) {
   try {
     child.session.append(
       "user/message",
-      createUserMessage(forkRecord(record.question, answer)),
+      createUserMessage(text),
       { surfaceOp: "append" },
     );
   } catch (error) {
@@ -533,17 +877,25 @@ async function forkRoute({ ctx, records }, request, response) {
 }
 
 /**
- * Build the one user message a forked session receives for this exchange.
+ * Build the one user message a forked session receives for this thread.
  *
- * The message carries only what the user read: the question and the answer.
- * The pending-interaction text is request-time input for the side model, so
- * replaying an old card caption here would describe a screen the new session
- * cannot see.
+ * The message carries only what the user read: every settled question and its
+ * answer, in order. The pending-interaction text is request-time input for the
+ * side model, so replaying an old card caption here would describe a screen the
+ * new session cannot see.
  */
-function forkRecord(question, answer) {
+function forkRecord(record) {
+  const turns = [
+    ...(Array.isArray(record.history) ? record.history : []),
+    askTurnOf(record),
+  ];
   const parts = ["以下是从主对话中分出来的侧问记录，仅作为继续讨论的上下文。", ""];
-  parts.push("【侧问】", question, "", "【侧问回答】", answer);
-  return parts.join("\n");
+  for (const turn of turns) {
+    // An interrupted turn may have no answer. Keep its question because the
+    // next question may refer to it, but do not invent a reply.
+    parts.push("【侧问】", turn.question, "", "【侧问回答】", turn.answer, "");
+  }
+  return parts.join("\n").trimEnd();
 }
 
 /**
@@ -568,6 +920,103 @@ function composeSideQuestion(question, context, live) {
   if (live !== "") parts.push("", live);
   parts.push("Side question:", question);
   return parts.join("\n");
+}
+
+/** Frame a follow-up question with the side-question rules, without re-reading context. */
+function composeFollowUpQuestion(question) {
+  return composeSideQuestion(question, "", "");
+}
+
+/**
+ * Replay settled turns after the frozen first question.
+ *
+ * The frozen messages already end with the first question, so the first turn
+ * contributes only its answer; every later turn contributes its question and
+ * its answer. An interrupted turn with no answer keeps its question but adds no
+ * empty assistant message.
+ */
+function appendHistoryMessages(messages, turns) {
+  for (let index = 0; index < turns.length; index += 1) {
+    const turn = turns[index];
+    if (index > 0) {
+      messages.push(createUserMessage(composeFollowUpQuestion(turn.question)));
+    }
+    if (turn.answer !== "") {
+      messages.push(createAssistantMessage(turn.answer, turn.provider, turn.model));
+    }
+  }
+}
+
+/**
+ * Rebuild the conversation for one follow-up.
+ *
+ * The current turn is not settled history yet, so it is appended explicitly:
+ * its question only after the first turn, then its answer, then the new
+ * question. The attachment switch is the one frozen input that is still read
+ * per request: turning it off must keep the pictures out of the provider call,
+ * so image and file blocks become placeholders without touching the frozen
+ * text.
+ */
+function buildFollowUpMessages(frozen, record, question, includeAttachments) {
+  const messages = messagesWithAttachments(frozen.messages, includeAttachments);
+  appendHistoryMessages(messages, [
+    ...(Array.isArray(record.history) ? record.history : []),
+    askTurnOf(record),
+  ]);
+  messages.push(createUserMessage(composeFollowUpQuestion(question)));
+  return messages;
+}
+
+/**
+ * Rebuild the conversation for a regenerate of the current turn.
+ *
+ * A single-turn record has no history, and its question is already the last
+ * frozen message, so the frozen snapshot is sent unchanged. A threaded record
+ * replays the settled turns and then asks the current question again without
+ * its previous answer.
+ */
+function buildRegenerateMessages(frozen, record, includeAttachments) {
+  const messages = messagesWithAttachments(frozen.messages, includeAttachments);
+  const history = Array.isArray(record.history) ? record.history : [];
+  if (history.length === 0) return messages;
+  appendHistoryMessages(messages, history);
+  messages.push(createUserMessage(composeFollowUpQuestion(record.question)));
+  return messages;
+}
+
+/** Copy a frozen snapshot, replacing image and file blocks when attachments are off. */
+function messagesWithAttachments(messages, includeAttachments) {
+  if (includeAttachments !== false) return [...messages];
+  return messages.map((message) => {
+    if (!Array.isArray(message.content)) return message;
+    let replaced = false;
+    const content = message.content.map((block) => {
+      if (block?.type !== "image" && block?.type !== "file") return block;
+      replaced = true;
+      return renderAttachment(block, false);
+    });
+    return replaced ? { ...message, content } : message;
+  });
+}
+
+/**
+ * Build one assistant message for a replayed side answer.
+ *
+ * The answer is plain text produced without tools, so it carries one text
+ * block. The source names the model that produced it when the turn recorded
+ * one; a provider adapter only needs the role and content to translate it.
+ */
+function createAssistantMessage(text, provider, model) {
+  return {
+    id: randomUUID(),
+    role: "assistant",
+    content: [{ type: "text", text }],
+    source: {
+      kind: "model",
+      ...(typeof provider === "string" && provider !== "" ? { provider } : {}),
+      ...(typeof model === "string" && model !== "" ? { model } : {}),
+    },
+  };
 }
 
 /** Bound client-supplied background text before it reaches the model. */

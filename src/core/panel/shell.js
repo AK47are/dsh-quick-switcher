@@ -120,7 +120,8 @@ export function SwitcherShell({
   /**
    * Replace the query in place, keeping the selection on a named row when the
    * module asks for it. The caret moves to the end when the next view is still a
-   * list; a content view focuses its own surface and must not be scrolled away.
+   * list, or when the caller explicitly asks for it after reseeding an editable
+   * input; a content view otherwise focuses its own surface.
    */
   const applyQuery = React.useCallback((nextQuery, options = {}) => {
     setQuery(nextQuery);
@@ -130,6 +131,10 @@ export function SwitcherShell({
     const rows = next.view.rows;
     if (next.view.content !== null) {
       setSelected(0);
+      // A content view normally focuses its own surface. A module that just
+      // reseeded an editable input can ask for the caret explicitly, without
+      // the shell knowing what the view means by "editable".
+      if (options.caret === "end") setCaretRequest((value) => value + 1);
       return;
     }
     const index =
@@ -320,10 +325,13 @@ export function SwitcherShell({
   }, [rows, selected]);
 
   // Escape is caught at the document level as well: focus can sit in the
-  // detail's answer area, outside the card's own key handler.
+  // detail's answer area, outside the card's own key handler. A card handler
+  // that already used the key marks it handled, so the document fallback does
+  // not close the panel a second time.
   React.useEffect(() => {
     const onDocumentKeyDown = (event) => {
       if (event.key !== "Escape") return;
+      if (event.defaultPrevented) return;
       event.preventDefault();
       controller.close();
     };
@@ -430,6 +438,18 @@ export function SwitcherShell({
     if (key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
+      // A content view may use Escape as "up one level" (a detail returns to
+      // its list, a follow-up returns to its question). Only an unhandled
+      // Escape closes the panel.
+      if (contentShown && typeof view.keydown === "function") {
+        let handled = false;
+        try {
+          handled = view.keydown(event, panel, rows[selected]) === true;
+        } catch (error) {
+          reportViewError("keydown", error);
+        }
+        if (handled) return;
+      }
       closePanel();
       return;
     }

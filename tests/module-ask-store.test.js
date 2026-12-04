@@ -2,12 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createAskStore, openAskEvents } from "../src/modules/ask/client-store.js";
 import {
+  ASK_APPEND_PATH,
   ASK_CLEAR_PATH,
   ASK_EVENTS,
   ASK_MIGRATE_PATH,
   ASK_PATH,
   ASK_RECORDS_PATH,
   ASK_REGENERATE_PATH,
+  ASK_RESET_PATH,
   ASK_STOP_PATH,
   ASK_USAGE_PATH,
   FORK_PATH,
@@ -87,6 +89,8 @@ function fakeHost() {
     calls: [],
     askStatus: 200,
     askError: "refused",
+    appendStatus: 200,
+    appendError: "append refused",
     askGate: null,
     emit: null,
     closed: false,
@@ -126,9 +130,46 @@ function fakeHost() {
         state.records.set(stopped.id, stopped);
         return response(200, { record: stopped });
       }
+      if (path === ASK_APPEND_PATH) {
+        if (state.appendStatus !== 200) {
+          return response(state.appendStatus, { error: state.appendError });
+        }
+        const current = state.records.get(body.recordId);
+        if (current === undefined) return response(404, { error: "missing" });
+        const settled = {
+          question: current.question,
+          answer: current.answer,
+          reasoning: current.reasoning,
+          provider: current.provider,
+          model: current.model,
+          effort: current.effort,
+          effortName: current.effortName,
+          usage: current.usage,
+          status: current.status === "running" ? "aborted" : current.status,
+          error: current.error,
+          atSeq: current.atSeq,
+          startedAt: current.startedAt,
+          finishedAt: current.finishedAt,
+        };
+        const next = {
+          ...current,
+          question: body.question,
+          answer: "",
+          reasoning: "",
+          usage: null,
+          status: "running",
+          error: null,
+          atSeq: null,
+          startedAt: 3000,
+          finishedAt: null,
+          history: [...(current.history ?? []), settled],
+        };
+        state.records.set(next.id, next);
+        return response(200, { record: next });
+      }
       if (path === ASK_REGENERATE_PATH) {
         const current = state.records.get(body.id);
-        const reset = {
+        const regenerated = {
           ...current,
           answer: "",
           reasoning: "",
@@ -136,6 +177,26 @@ function fakeHost() {
           error: null,
           status: "running",
           finishedAt: null,
+        };
+        state.records.set(regenerated.id, regenerated);
+        return response(200, { record: regenerated });
+      }
+      if (path === ASK_RESET_PATH) {
+        const current = state.records.get(body.id);
+        const first =
+          Array.isArray(current.history) && current.history[0]?.question
+            ? current.history[0].question
+            : current.question;
+        const reset = {
+          ...current,
+          question: first,
+          answer: "",
+          reasoning: "",
+          usage: null,
+          error: null,
+          status: "running",
+          finishedAt: null,
+          history: [],
         };
         state.records.set(reset.id, reset);
         return response(200, { record: reset });
@@ -310,6 +371,129 @@ test("regenerating clears the record through the host", async () => {
   assert.equal(reset.answer, "");
   assert.equal(reset.reasoning, "");
   assert.equal(reset.finishedAt, null);
+  store.dispose();
+});
+
+test("appending moves the settled turn into history and asks again", async () => {
+  const host = fakeHost();
+  const { store } = makeStore(host);
+  const created = store.ask("s1", "why?");
+  await tick();
+  host.state.records.set(created.id, {
+    ...created,
+    answer: "first answer",
+    status: "done",
+    finishedAt: 500,
+    history: [],
+  });
+  host.state.emit({ type: ASK_EVENTS.record, record: host.state.records.get(created.id) });
+
+  const next = store.append("s1", created.id, "and then?");
+  assert.equal(next.status, "running");
+  assert.equal(next.question, "and then?");
+  assert.equal(next.history.length, 1);
+  assert.equal(next.history[0].question, "why?");
+  assert.equal(next.history[0].answer, "first answer");
+  assert.equal(store.entriesOf("s1").length, 1);
+  assert.equal(store.counts().global, 1);
+
+  await tick();
+  const call = host.state.calls.find((item) => item.path === ASK_APPEND_PATH);
+  assert.ok(call !== undefined);
+  const body = JSON.parse(call.body);
+  assert.equal(body.recordId, created.id);
+  assert.equal(body.sessionId, "s1");
+  assert.equal(body.question, "and then?");
+  assert.equal(store.find(created.id).status, "running");
+  store.dispose();
+});
+
+test("a refused append keeps the history and marks the new turn", async () => {
+  const host = fakeHost();
+  host.state.appendStatus = 409;
+  host.state.appendError = "the side-question concurrency limit was reached";
+  const { store } = makeStore(host);
+  const created = store.ask("s1", "why?");
+  await tick();
+  host.state.records.set(created.id, {
+    ...created,
+    answer: "first",
+    status: "done",
+    finishedAt: 500,
+    history: [],
+  });
+  host.state.emit({ type: ASK_EVENTS.record, record: host.state.records.get(created.id) });
+
+  const next = store.append("s1", created.id, "more?");
+  assert.equal(next.status, "running");
+  await tick();
+  const failed = store.find(created.id);
+  assert.equal(failed.status, "error");
+  assert.match(failed.error, /concurrency limit/u);
+  assert.equal(failed.history.length, 1);
+  assert.equal(failed.history[0].answer, "first");
+  store.dispose();
+});
+
+test("appending is refused at the per-session cap", () => {
+  const host = fakeHost();
+  const cache = fakeCache([
+    record("ask-done", { status: "done", answer: "a", sessionId: "s1" }),
+    record("ask-run", { status: "running", sessionId: "s1" }),
+  ]);
+  const { store } = makeStore(host, { cache, caps: { maxPerSession: 1 } });
+  assert.equal(store.append("s1", "ask-done", "more?"), null);
+  assert.equal(
+    host.state.calls.some((item) => item.path === ASK_APPEND_PATH),
+    false,
+  );
+  store.dispose();
+});
+
+test("resetting a thread drops the local history", async () => {
+  const host = fakeHost();
+  const { store } = makeStore(host);
+  const created = store.ask("s1", "why?");
+  await tick();
+  host.state.records.set(created.id, {
+    ...created,
+    question: "latest?",
+    answer: "a",
+    status: "done",
+    finishedAt: 500,
+    history: [{ question: "why?", answer: "first", status: "done", startedAt: 1 }],
+  });
+  host.state.emit({ type: ASK_EVENTS.record, record: host.state.records.get(created.id) });
+
+  await store.reset("s1", created.id, "");
+  const reset = store.find(created.id);
+  assert.equal(reset.status, "running");
+  assert.equal(reset.question, "why?");
+  assert.equal(reset.history.length, 0);
+  store.dispose();
+});
+
+test("regenerating a thread keeps its history and current question", async () => {
+  const host = fakeHost();
+  const { store } = makeStore(host);
+  const created = store.ask("s1", "why?");
+  await tick();
+  host.state.records.set(created.id, {
+    ...created,
+    question: "latest?",
+    answer: "a",
+    status: "done",
+    finishedAt: 500,
+    history: [{ question: "why?", answer: "first", status: "done", startedAt: 1 }],
+  });
+  host.state.emit({ type: ASK_EVENTS.record, record: host.state.records.get(created.id) });
+
+  await store.regenerate("s1", created.id, "");
+  const regenerated = store.find(created.id);
+  assert.equal(regenerated.status, "running");
+  assert.equal(regenerated.question, "latest?");
+  assert.equal(regenerated.history.length, 1);
+  assert.equal(regenerated.history[0].answer, "first");
   store.dispose();
 });
 

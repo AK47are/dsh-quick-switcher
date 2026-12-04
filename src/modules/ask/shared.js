@@ -1,10 +1,12 @@
 /* Protocol shared by the ask client and its host half. */
 
 export const ASK_PATH = "/dsh-quick-switcher/ask";
+export const ASK_APPEND_PATH = "/dsh-quick-switcher/ask/append";
 export const ASK_RECORDS_PATH = "/dsh-quick-switcher/ask/records";
 export const ASK_EVENTS_PATH = "/dsh-quick-switcher/ask/events";
 export const ASK_STOP_PATH = "/dsh-quick-switcher/ask/stop";
 export const ASK_REGENERATE_PATH = "/dsh-quick-switcher/ask/regenerate";
+export const ASK_RESET_PATH = "/dsh-quick-switcher/ask/reset";
 export const ASK_CLEAR_PATH = "/dsh-quick-switcher/ask/clear";
 export const ASK_USAGE_PATH = "/dsh-quick-switcher/ask/usage";
 export const ASK_MIGRATE_PATH = "/dsh-quick-switcher/ask/migrate";

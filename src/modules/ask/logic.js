@@ -8,6 +8,7 @@ export {
 
 import { relativeTime } from "../../core/lib/format.js";
 import { buildPendingContext } from "./context.js";
+import { askRecordAtSeq, askRecordTitle } from "./record.js";
 
 /** How long the footer shows "Copied" before the label settles back. */
 export const ASK_COPY_FEEDBACK_MS = 1600;
@@ -75,6 +76,20 @@ export function canCopy(record) {
 }
 
 /**
+ * Whether the thread can take another question.
+ *
+ * A follow-up builds on the answer the reader is looking at, so a running turn
+ * (there is nothing to build on yet) and an empty answer are excluded. A
+ * stopped or failed turn with a partial answer still qualifies: the continuation
+ * starts from what the user actually read.
+ */
+export function canFollowUp(record) {
+  if (record === null || record === undefined) return false;
+  if (record.status === "running") return false;
+  return typeof record.answer === "string" && record.answer.trim() !== "";
+}
+
+/**
  * Whether the same question can be asked again.
  *
  * Stopped and failed records qualify: their question is still the one the user
@@ -84,6 +99,18 @@ export function canCopy(record) {
  */
 export function canRegenerate(record) {
   return record !== null && record !== undefined && record.status !== "running";
+}
+
+/**
+ * Whether the whole thread can be reset to its first question.
+ *
+ * Only a thread with settled earlier turns has anything to reset; a single-turn
+ * record regenerates its only question through R.
+ */
+export function canReset(record) {
+  if (record === null || record === undefined) return false;
+  if (record.status === "running") return false;
+  return Array.isArray(record.history) && record.history.length > 0;
 }
 
 /**
@@ -98,7 +125,7 @@ export function canFork(record) {
   if (record === null || record === undefined) return false;
   if (record.status === "running") return false;
   if (typeof record.answer !== "string" || record.answer.trim() === "") return false;
-  return typeof record.atSeq === "number" && record.atSeq >= 0;
+  return askRecordAtSeq(record) !== null;
 }
 
 /** i18n key for a record's list badge, or null when it needs none. */
@@ -217,7 +244,7 @@ export function isEditableTarget(target) {
  * @param state - what the current view and record allow. Every flag is read
  *   here so the caller keeps the store and the record as the single source of
  *   truth.
- * @returns {"back"|"stop"|"copy"|"regenerate"|"fork"|null}
+ * @returns {"back"|"stop"|"copy"|"regenerate"|"fork"|"followUp"|"reset"|null}
  */
 export function detailKeyAction(event, state) {
   if (event === null || typeof event !== "object") return null;
@@ -235,10 +262,14 @@ export function detailKeyAction(event, state) {
   if (state.isEditable === true) return null;
   if (key === "s") return state.isRunning === true ? "stop" : null;
   if (key === "c") return state.canCopy === true ? "copy" : null;
-  if (key === "r") return state.canRegenerate === true ? "regenerate" : null;
+  // R is the initials of Reset, so it clears the whole thread; X re-asks the
+  // current question, which is the narrower regenerate.
+  if (key === "r") return state.canReset === true ? "reset" : null;
+  if (key === "x") return state.canRegenerate === true ? "regenerate" : null;
   if (key === "f") {
     return state.canFork === true && state.isForking !== true ? "fork" : null;
   }
+  if (key === "a") return state.canFollowUp === true ? "followUp" : null;
   return null;
 }
 
@@ -329,7 +360,15 @@ export function createAskUi({ setTimer = setTimeout, clearTimer = clearTimeout }
  * store failure names the fork, while a refused navigation keeps the same
  * "could not open that session" text the session list uses.
  */
-export function createAskActions({ api, store, ui, panel, back }) {
+export function createAskActions({
+  api,
+  store,
+  ui,
+  panel,
+  back,
+  followUp = () => {},
+  reseed = () => {},
+}) {
   function openSession(sessionId) {
     try {
       const result = api.services.uiWorkspace.openSession(sessionId);
@@ -378,6 +417,10 @@ export function createAskActions({ api, store, ui, panel, back }) {
         record.id,
         buildPendingContext(panel.pending, record.sessionId),
       );
+      // A thread reset renames the current turn back to the first question;
+      // the locked input must show that question again.
+      const latest = store.find(record.id);
+      if (latest !== null && latest !== undefined) reseed(latest, panel);
     } catch (failure) {
       panel.setError(
         failure instanceof Error && failure.message !== "" ? failure.message : api.t("askFailed"),
@@ -405,7 +448,54 @@ export function createAskActions({ api, store, ui, panel, back }) {
     }
   }
 
-  return { back, copy, stop, regenerate, fork };
+  /**
+   * Reset the whole thread to its first question.
+   *
+   * The input is reseeded after the host returns the reset record, because the
+   * current question changes back to the thread title.
+   */
+  async function reset(record) {
+    if (record === null || record === undefined) return;
+    panel.setError(null);
+    try {
+      await store.reset(
+        record.sessionId,
+        record.id,
+        buildPendingContext(panel.pending, record.sessionId),
+      );
+      const latest = store.find(record.id);
+      if (latest !== null && latest !== undefined) reseed(latest, panel);
+    } catch (failure) {
+      panel.setError(
+        failure instanceof Error && failure.message !== "" ? failure.message : api.t("askFailed"),
+      );
+    }
+  }
+
+  /**
+   * Enter the follow-up input or refuse before the input unlocks.
+   *
+   * The cap is checked here so the user reads the same text the ask row shows
+   * instead of typing a question the store would refuse. The view owns the
+   * mode because it owns the panel's query and detail id.
+   */
+  function startFollowUp(record) {
+    if (!canFollowUp(record)) return;
+    panel.setError(null);
+    if (!store.canAsk(record.sessionId)) {
+      const limits = store.caps();
+      panel.setError(
+        api.t("askAtCap", {
+          global: limits.maxConcurrent,
+          session: limits.maxPerSession,
+        }),
+      );
+      return;
+    }
+    followUp(record);
+  }
+
+  return { back, copy, stop, regenerate, fork, followUp: startFollowUp, reset };
 }
 
 /**
@@ -429,13 +519,29 @@ export function createAskActions({ api, store, ui, panel, back }) {
  */
 export function createAskView({ api, store, ui, actions }) {
   let detailId = null;
+  /** The detail waiting for a follow-up question, or null in normal mode. */
+  let followUpId = null;
 
   function entriesOf(sessionId) {
     if (sessionId === null) return [];
     return store.entriesOf(sessionId) ?? [];
   }
 
+  /**
+   * Leave the detail, or cancel the follow-up that is being typed.
+   *
+   * A follow-up is a mode of the same detail: leaving it restores the locked
+   * question rather than dropping the reader back into the list, so the answer
+   * they were reading stays on screen.
+   */
   function back(panel) {
+    if (followUpId !== null) {
+      const record = store.find(followUpId);
+      followUpId = null;
+      if (record !== null) panel.setQuery(queryFor(record.question, panel));
+      panel.notify();
+      return;
+    }
     detailId = null;
     panel.notify();
   }
@@ -468,19 +574,41 @@ export function createAskView({ api, store, ui, actions }) {
   }
 
   /**
+   * The question inside the panel query, with one trigger mark removed.
+   *
+   * The follow-up input is the same input the panel always has, so the typed
+   * question still arrives through `panel.query`. The prefix wins when both ends
+   * carry a mark, matching how the matcher stripped one character before it
+   * handed the text to the view.
+   */
+  function questionOf(panel) {
+    const query = typeof panel.query === "string" ? panel.query : "";
+    const prefix = askTriggerOf(query);
+    if (prefix !== null) return query.slice(prefix.length).trim();
+    const suffix = askSuffixOf(query);
+    if (suffix !== null) return query.slice(0, -suffix.length).trim();
+    return query.trim();
+  }
+
+  /**
    * One history row. The badge only appears for states that need a word:
    * a finished answer is the normal case.
+   *
+   * A thread is titled by its first question; the row time and badge follow the
+   * current turn, so an active follow-up moves the thread to the top without
+   * renaming it.
    */
   function historyRow(record, panel) {
     const time = relativeTime(record.startedAt, api.t, panel.now);
     const labelKey = statusLabelKey(record);
     return {
       key: `a:h:${record.id}`,
-      title: record.question,
+      title: askRecordTitle(record),
       meta: time === "" ? [] : [{ text: time, className: "dqs-time" }],
       badge: labelKey === null ? null : api.t(labelKey),
       className: "dqs-ask-row",
       run() {
+        followUpId = null;
         detailId = record.id;
         // The store already announced the new record; this second request
         // makes the detail render even if that announcement is ever flushed
@@ -491,19 +619,58 @@ export function createAskView({ api, store, ui, actions }) {
     };
   }
 
+  /**
+   * Enter the follow-up mode for one record.
+   *
+   * The query is reseeded with the trigger alone, which keeps the same mode and
+   * the same detail on screen while giving the user a blank question. The
+   * caret is requested explicitly because the shell must not infer what an
+   * editable content view means.
+   */
+  function followUp(record, panel) {
+    if (!canFollowUp(record)) return;
+    followUpId = record.id;
+    detailId = record.id;
+    panel.setQuery(queryFor("", panel), { caret: "end" });
+    panel.notify();
+  }
+
+  /**
+   * Reseed the locked input after the record's current question changed.
+   *
+   * Regenerating a thread resets it to the first question; the detail stays on
+   * screen, so only the input text needs to follow the record.
+   */
+  function reseed(record, panel) {
+    if (detailId !== record.id) return;
+    panel.setQuery(queryFor(record.question, panel));
+  }
+
+  /** Refuse a follow-up at the concurrency cap, with the ask row's text. */
+  function refuseFollowUp(panel) {
+    const limits = store.caps();
+    panel.setError(
+      api.t("askAtCap", {
+        global: limits.maxConcurrent,
+        session: limits.maxPerSession,
+      }),
+    );
+  }
+
   function detailView(record, panel) {
     const id = record.id;
+    const isFollowUp = followUpId === id;
     return {
-      placeholder: api.t("placeholderAsk"),
+      placeholder: isFollowUp ? api.t("placeholderFollowUp") : api.t("placeholderAsk"),
       searchAria: api.t("searchAriaAsk"),
       listLabel: api.t("listLabelAsk"),
       rows: [],
       // A detail view is not an empty list: the panel renders the component
       // instead of the listbox, and an empty `rows` array keeps every other
       // consumer of the view shape honest.
-      content: { kind: "ask", props: { id } },
-      footer: { kind: "ask", props: { id } },
-      inputLocked: true,
+      content: { kind: "ask", props: { id, followUp: isFollowUp } },
+      footer: { kind: "ask", props: { id, followUp: isFollowUp } },
+      inputLocked: !isFollowUp,
       hints: [],
       count: "",
       // The shell calls this when the locked question box is clicked, so the
@@ -514,13 +681,54 @@ export function createAskView({ api, store, ui, actions }) {
         // Read the record again instead of trusting the render: a late chunk
         // may have changed what the record allows since the view was built.
         const live = store.find(id) ?? record;
-        const action = detailKeyAction(event.nativeEvent ?? event, {
+        const native = event.nativeEvent ?? event;
+        // Escape goes up one level: a follow-up returns to the locked
+        // question, a detail returns to the list, and the list closes the
+        // panel through the shell's unhandled path.
+        if (native.key === "Escape") {
+          back(context);
+          return true;
+        }
+        // While the follow-up input is editable every letter belongs to the
+        // question, including `i` and `a`; only Enter submits. The mode is read
+        // from the mutable field so a stale render cannot append twice.
+        if (followUpId === id) {
+          if (native.key !== "Enter") return false;
+          if (native.isComposing === true || native.keyCode === 229) return false;
+          if (native.repeat === true) return false;
+          if (native.metaKey === true || native.ctrlKey === true || native.altKey === true) {
+            return false;
+          }
+          const question = questionOf(panel);
+          if (question === "") return true;
+          if (!store.canAsk(live.sessionId)) {
+            refuseFollowUp(panel);
+            return true;
+          }
+          const created = store.append(
+            live.sessionId,
+            id,
+            question,
+            buildPendingContext(panel.pending, live.sessionId),
+          );
+          if (created === null || created === undefined) {
+            panel.setError(api.t("askFailed"));
+            return true;
+          }
+          followUpId = null;
+          panel.setQuery(queryFor(question, panel));
+          panel.notify();
+          return true;
+        }
+        const action = detailKeyAction(native, {
           hasBack: true,
           isEditable: isEditableTarget(event.target),
           isRunning: isRunning(live),
           canCopy: canCopy(live),
           canRegenerate: canRegenerate(live),
           canFork: canFork(live),
+          canFollowUp: canFollowUp(live),
+          canReset: canReset(live),
           isForking: ui.getSnapshot().forking,
         });
         if (action === null) return false;
@@ -528,7 +736,9 @@ export function createAskView({ api, store, ui, actions }) {
         else if (action === "stop") actions.stop(live);
         else if (action === "copy") void actions.copy(live);
         else if (action === "regenerate") actions.regenerate(live);
+        else if (action === "reset") void actions.reset(live);
         else if (action === "fork") void actions.fork(live);
+        else if (action === "followUp") actions.followUp(live);
         return true;
       },
     };
@@ -540,6 +750,7 @@ export function createAskView({ api, store, ui, actions }) {
 
     const detail = detailId === null ? null : store.find(detailId);
     if (detailId !== null && detail === null) detailId = null;
+    if (followUpId !== null && store.find(followUpId) === null) followUpId = null;
     if (detail !== null) return detailView(detail, panel);
 
     const entries = entriesOf(currentId);
@@ -579,6 +790,7 @@ export function createAskView({ api, store, ui, actions }) {
                   buildPendingContext(panel.pending, currentId),
                 );
                 if (record === null || record === undefined) return;
+                followUpId = null;
                 detailId = record.id;
                 // The store already announced the new record; this second
                 // request makes the detail render even if that announcement is
@@ -619,6 +831,8 @@ export function createAskView({ api, store, ui, actions }) {
   return {
     view,
     back,
+    followUp,
+    reseed,
     getDetailId: () => detailId,
   };
 }

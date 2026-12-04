@@ -16,6 +16,11 @@ import {
   trimAskRecordsToLimit,
   weighAskRecords,
 } from "../src/modules/ask/storage.js";
+import {
+  askRecordAtSeq,
+  askRecordTitle,
+  askTurnOf,
+} from "../src/modules/ask/record.js";
 
 /** One complete stored record, with fields the writer must drop. */
 function stored(overrides = {}) {
@@ -142,6 +147,51 @@ test("a record is repaired field by field and keeps no request-time background",
   assert.deepEqual(record.choice, { provider: "", model: "", effort: "lowest" });
   assert.equal("context" in record, false);
   assert.equal("contextLabel" in record, false);
+});
+
+test("a record keeps its settled turns and repairs the corrupt ones", () => {
+  const record = normalizeAskRecord(
+    stored({
+      id: "ask-thread",
+      question: "latest",
+      history: [
+        { question: "first", answer: "a", status: "done", startedAt: 1, atSeq: 2 },
+        { question: "", answer: "dropped", status: "done", startedAt: 2 },
+        { question: "second", answer: "b", status: "running", startedAt: 3, atSeq: 4 },
+        "not a turn",
+      ],
+    }),
+  );
+  assert.equal(record.history.length, 2);
+  assert.equal(record.history[0].question, "first");
+  assert.equal(record.history[0].answer, "a");
+  assert.equal(record.history[0].atSeq, 2);
+  // A history turn cannot still be running; the host only settles one before
+  // moving it there.
+  assert.equal(record.history[1].status, "aborted");
+  assert.equal(askRecordTitle(record), "first");
+  assert.equal(askRecordAtSeq(record), 2);
+});
+
+test("a legacy record without history stays a one-turn thread", () => {
+  const record = normalizeAskRecord(stored());
+  assert.deepEqual(record.history, []);
+  assert.equal(askRecordTitle(record), "why");
+  assert.equal(askRecordAtSeq(record), 4);
+});
+
+test("askTurnOf snapshots the live turn without request-time fields", () => {
+  const turn = askTurnOf({
+    ...stored(),
+    context: "request only",
+    history: [{ question: "ignored", answer: "", status: "done", startedAt: 0 }],
+  });
+  assert.equal(turn.question, "why");
+  assert.equal(turn.answer, "because");
+  assert.equal(turn.reasoning, "thinking");
+  assert.equal(turn.atSeq, 4);
+  assert.equal("history" in turn, false);
+  assert.equal("context" in turn, false);
 });
 
 test("the reader keeps the usable subset, newest first, one record per id", () => {

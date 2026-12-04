@@ -672,6 +672,66 @@ test("attachments stay structured by default and become placeholders when off", 
   assert.match(textOfMessage(withoutImage), /\[image: shot\.png\]/u);
 });
 
+test("a follow-up without attachments strips the frozen image block", async () => {
+  const messages = [
+    {
+      id: "m1",
+      role: "user",
+      source: { kind: "user" },
+      content: [
+        { type: "text", text: "look at this" },
+        { type: "image", attachment: { name: "shot.png" } },
+      ],
+    },
+  ];
+  const requests = [];
+  let calls = 0;
+  const llm = {
+    stream(options) {
+      requests.push(options);
+      calls += 1;
+      return (async function* stream() {
+        yield { type: "text-delta", text: `answer ${String(calls)}` };
+        yield { type: "finish", reason: { kind: "stop" } };
+      })();
+    },
+  };
+  const { ctx, routes } = createContext({
+    agent: createAgent({ messages }),
+    llm,
+  });
+  apply(ctx);
+
+  const first = await post(routes.get("/dsh-quick-switcher/ask"), {
+    sessionId: "s1",
+    question: "what is in the image?",
+    recordId: "ask-attach",
+  });
+  assert.equal(first.status, 200, JSON.stringify(bodyOf(first)));
+  await waitForRecord(routes, "ask-attach");
+
+  const second = await post(routes.get("/dsh-quick-switcher/ask/append"), {
+    recordId: "ask-attach",
+    sessionId: "s1",
+    question: "and the background?",
+    includeAttachments: false,
+  });
+  assert.equal(second.status, 200, JSON.stringify(bodyOf(second)));
+  await waitForRecord(routes, "ask-attach");
+
+  assert.equal(requests.length, 2);
+  const replay = requests[1].messages;
+  assert.equal(
+    replay.some(
+      (message) =>
+        Array.isArray(message.content) &&
+        message.content.some((block) => block.type === "image"),
+    ),
+    false,
+  );
+  assert.match(allText(replay), /\[image: shot\.png\]/u);
+});
+
 test("a snapshot that cannot fit the window answers 413", async () => {
   const agent = createAgent({ status: "running", contextWindow: 4097 });
   const { ctx, routes, emit } = createContext({
@@ -929,4 +989,279 @@ test("fork without a session controller answers 501", async () => {
     recordId: record.id,
   });
   assert.equal(response.status, 501);
+});
+
+test("a follow-up replays the frozen first snapshot and the settled turn", async () => {
+  const requests = [];
+  let calls = 0;
+  const llm = {
+    stream(options) {
+      requests.push(options);
+      calls += 1;
+      const text = calls === 1 ? "first answer" : "second answer";
+      return (async function* stream() {
+        yield { type: "text-delta", text };
+        yield { type: "finish", reason: { kind: "stop" } };
+      })();
+    },
+  };
+  const messages = basicMessages();
+  const { ctx, routes } = createContext({
+    agent: createAgent({ messages: () => messages }),
+    llm,
+  });
+  apply(ctx);
+
+  const { record } = await askAndWait(routes, { question: "why?" });
+  assert.equal(record.answer, "first answer");
+
+  // The main session moves on after the thread started; the follow-up must
+  // still replay the premise the first answer was based on.
+  messages.push({
+    id: "m3",
+    role: "user",
+    source: { kind: "user" },
+    content: [{ type: "text", text: "changed later" }],
+  });
+  const response = await post(routes.get("/dsh-quick-switcher/ask/append"), {
+    recordId: record.id,
+    sessionId: "s1",
+    question: "and then?",
+    includeAttachments: true,
+  });
+  assert.equal(response.status, 200, JSON.stringify(bodyOf(response)));
+  const after = await waitForRecord(routes, record.id);
+  assert.equal(after.status, "done");
+  assert.equal(after.question, "and then?");
+  assert.equal(after.answer, "second answer");
+  assert.equal(after.history.length, 1);
+  assert.equal(after.history[0].question, "why?");
+  assert.equal(after.history[0].answer, "first answer");
+
+  assert.equal(requests.length, 2);
+  const second = allText(requests[1].messages);
+  assert.match(second, /Side question:\nwhy\?/u);
+  assert.match(second, /first answer/u);
+  assert.match(second, /Side question:\nand then\?/u);
+  assert.doesNotMatch(second, /changed later/u);
+  // The first question's user message is the cached one, and the first answer
+  // is a real assistant turn between the two questions.
+  const roles = requests[1].messages.map((message) => message.role);
+  assert.deepEqual(roles.slice(-3), ["user", "assistant", "user"]);
+});
+
+test("a follow-up re-freezes when the host has no snapshot for the record", async () => {
+  const requests = [];
+  const { ctx, routes } = createContext({
+    agent: createAgent(),
+    llm: {
+      stream(options) {
+        requests.push(options);
+        return (async function* stream() {
+          yield { type: "text-delta", text: "re-frozen answer" };
+          yield { type: "finish", reason: { kind: "stop" } };
+        })();
+      },
+    },
+  });
+  apply(ctx);
+  const migrated = await post(routes.get("/dsh-quick-switcher/ask/migrate"), {
+    sourceId: "legacy-host-test",
+    records: [
+      {
+        id: "ask-migrated",
+        sessionId: "s1",
+        question: "why?",
+        answer: "old answer",
+        status: "done",
+        startedAt: 1,
+        finishedAt: 2,
+        atSeq: 4,
+      },
+    ],
+  });
+  assert.equal(migrated.status, 200, JSON.stringify(bodyOf(migrated)));
+
+  const response = await post(routes.get("/dsh-quick-switcher/ask/append"), {
+    recordId: "ask-migrated",
+    sessionId: "s1",
+    question: "more?",
+  });
+  assert.equal(response.status, 200, JSON.stringify(bodyOf(response)));
+  const after = await waitForRecord(routes, "ask-migrated");
+  assert.equal(after.history.length, 1);
+  assert.equal(after.history[0].answer, "old answer");
+  assert.equal(requests.length, 1);
+  const text = allText(requests[0].messages);
+  assert.match(text, /Side question:\nwhy\?/u);
+  assert.match(text, /old answer/u);
+  assert.match(text, /Side question:\nmore\?/u);
+});
+
+test("resetting a thread returns it to the first question", async () => {
+  const requests = [];
+  let calls = 0;
+  const llm = {
+    stream(options) {
+      requests.push(options);
+      calls += 1;
+      return (async function* stream() {
+        yield { type: "text-delta", text: calls === 1 ? "first" : "second" };
+        yield { type: "finish", reason: { kind: "stop" } };
+      })();
+    },
+  };
+  const { ctx, routes } = createContext({ agent: createAgent(), llm });
+  apply(ctx);
+
+  const { record } = await askAndWait(routes, { question: "why?" });
+  await post(routes.get("/dsh-quick-switcher/ask/append"), {
+    recordId: record.id,
+    sessionId: "s1",
+    question: "more?",
+  });
+  const threaded = await waitForRecord(routes, record.id);
+  assert.equal(threaded.history.length, 1);
+
+  const response = await post(routes.get("/dsh-quick-switcher/ask/reset"), {
+    id: record.id,
+    includeAttachments: true,
+  });
+  assert.equal(response.status, 200, JSON.stringify(bodyOf(response)));
+  const reset = await waitForRecord(routes, record.id);
+  assert.equal(reset.question, "why?");
+  assert.equal(reset.history.length, 0);
+  assert.equal(requests.length, 3);
+  // A reset reads a fresh snapshot for the first question only.
+  const last = allText(requests[2].messages);
+  assert.match(last, /Side question:\nwhy\?/u);
+  assert.doesNotMatch(last, /more\?/u);
+});
+
+test("regenerating a thread re-asks the latest question and keeps history", async () => {
+  const requests = [];
+  let calls = 0;
+  const llm = {
+    stream(options) {
+      requests.push(options);
+      calls += 1;
+      return (async function* stream() {
+        yield { type: "text-delta", text: `answer ${String(calls)}` };
+        yield { type: "finish", reason: { kind: "stop" } };
+      })();
+    },
+  };
+  const { ctx, routes } = createContext({ agent: createAgent(), llm });
+  apply(ctx);
+
+  const { record } = await askAndWait(routes, { question: "why?" });
+  await post(routes.get("/dsh-quick-switcher/ask/append"), {
+    recordId: record.id,
+    sessionId: "s1",
+    question: "more?",
+  });
+  await waitForRecord(routes, record.id);
+
+  const response = await post(routes.get("/dsh-quick-switcher/ask/regenerate"), {
+    id: record.id,
+    includeAttachments: true,
+  });
+  assert.equal(response.status, 200, JSON.stringify(bodyOf(response)));
+  const regenerated = await waitForRecord(routes, record.id);
+  assert.equal(regenerated.question, "more?");
+  assert.equal(regenerated.history.length, 1);
+  assert.equal(regenerated.history[0].question, "why?");
+  assert.equal(regenerated.history[0].answer, "answer 1");
+  assert.equal(regenerated.answer, "answer 3");
+  assert.equal(requests.length, 3);
+
+  const last = allText(requests[2].messages);
+  assert.match(last, /Side question:\nwhy\?/u);
+  assert.match(last, /answer 1/u);
+  assert.match(last, /Side question:\nmore\?/u);
+  // The current answer is the one being replaced, so it is not replayed.
+  assert.doesNotMatch(last, /answer 2/u);
+});
+
+test("forking a thread carries every settled exchange", async () => {
+  const appended = [];
+  const child = {
+    session: {
+      append(kind, message) {
+        appended.push({ kind, message });
+      },
+    },
+  };
+  let calls = 0;
+  const { ctx, routes, agents } = createContext({
+    agent: createAgent(),
+    llm: {
+      stream() {
+        calls += 1;
+        return (async function* stream() {
+          yield { type: "text-delta", text: calls === 1 ? "first" : "second" };
+          yield { type: "finish", reason: { kind: "stop" } };
+        })();
+      },
+    },
+    sessionController: {
+      async fork({ sessionId, atSeq }) {
+        assert.equal(sessionId, "s1");
+        assert.equal(atSeq, 4);
+        return { sessionId: "child" };
+      },
+    },
+  });
+  apply(ctx);
+  agents.set("child", child);
+
+  const { record } = await askAndWait(routes, { question: "why?" });
+  await post(routes.get("/dsh-quick-switcher/ask/append"), {
+    recordId: record.id,
+    sessionId: "s1",
+    question: "more?",
+  });
+  await waitForRecord(routes, record.id);
+
+  const response = await post(routes.get("/dsh-quick-switcher/fork"), {
+    sessionId: "s1",
+    recordId: record.id,
+  });
+  assert.equal(response.status, 200, JSON.stringify(bodyOf(response)));
+  assert.equal(appended.length, 1);
+  const text = appended[0].message.content[0].text;
+  assert.match(text, /【侧问】\nwhy\?/u);
+  assert.match(text, /【侧问回答】\nfirst/u);
+  assert.match(text, /【侧问】\nmore\?/u);
+  assert.match(text, /【侧问回答】\nsecond/u);
+});
+
+test("append refuses a missing record and a running one", async () => {
+  async function* never() {
+    await new Promise(() => {});
+  }
+  const { ctx, routes } = createContext({
+    agent: createAgent(),
+    llm: { stream: () => never() },
+  });
+  apply(ctx);
+  const missing = await post(routes.get("/dsh-quick-switcher/ask/append"), {
+    recordId: "ask-missing",
+    sessionId: "s1",
+    question: "more?",
+  });
+  assert.equal(missing.status, 404);
+
+  const first = await post(routes.get("/dsh-quick-switcher/ask"), {
+    sessionId: "s1",
+    question: "why?",
+    recordId: "ask-running",
+  });
+  assert.equal(first.status, 200);
+  const running = await post(routes.get("/dsh-quick-switcher/ask/append"), {
+    recordId: "ask-running",
+    sessionId: "s1",
+    question: "more?",
+  });
+  assert.equal(running.status, 409);
 });

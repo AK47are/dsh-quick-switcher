@@ -104,13 +104,15 @@ export function canRegenerate(record) {
 /**
  * Whether the whole thread can be reset to its first question.
  *
- * Only a thread with settled earlier turns has anything to reset; a single-turn
- * record regenerates its only question through R.
+ * A settled record always can: a threaded record drops every earlier turn,
+ * while a single-turn record re-asks its only question with a fresh snapshot.
+ * This is why the footer keeps R visible on the first turn instead of hiding
+ * the action until a follow-up exists. A running record cannot reset because
+ * the new request would race the stream already writing its answer.
  */
 export function canReset(record) {
   if (record === null || record === undefined) return false;
-  if (record.status === "running") return false;
-  return Array.isArray(record.history) && record.history.length > 0;
+  return record.status !== "running";
 }
 
 /**
@@ -262,8 +264,8 @@ export function detailKeyAction(event, state) {
   if (state.isEditable === true) return null;
   if (key === "s") return state.isRunning === true ? "stop" : null;
   if (key === "c") return state.canCopy === true ? "copy" : null;
-  // R is the initials of Reset, so it clears the whole thread; X re-asks the
-  // current question, which is the narrower regenerate.
+  // R re-asks from the first question and drops the thread back to it; X
+  // re-asks only the latest question and keeps the settled turns.
   if (key === "r") return state.canReset === true ? "reset" : null;
   if (key === "x") return state.canRegenerate === true ? "regenerate" : null;
   if (key === "f") {
@@ -417,8 +419,8 @@ export function createAskActions({
         record.id,
         buildPendingContext(panel.pending, record.sessionId),
       );
-      // A thread reset renames the current turn back to the first question;
-      // the locked input must show that question again.
+      // A regenerate keeps the current question, but the host may have
+      // normalized the record; reseeding keeps the locked input in step.
       const latest = store.find(record.id);
       if (latest !== null && latest !== undefined) reseed(latest, panel);
     } catch (failure) {
@@ -449,10 +451,11 @@ export function createAskActions({
   }
 
   /**
-   * Reset the whole thread to its first question.
+   * Re-ask from the first question.
    *
-   * The input is reseeded after the host returns the reset record, because the
-   * current question changes back to the thread title.
+   * The host drops every settled turn and the input is reseeded after it
+   * returns, because the current question changes back to the thread title. A
+   * single-turn record still qualifies: its only question is the first one.
    */
   async function reset(record) {
     if (record === null || record === undefined) return;

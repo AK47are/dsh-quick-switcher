@@ -750,13 +750,31 @@ test("follow-up is offered only after a settled answer", () => {
   assert.equal(canFollowUp(null), false);
 });
 
-test("the reset key acts only on a threaded record", () => {
+test("the reset key acts on a threaded record", () => {
   const store = fakeStore([
     record("r1", {
       question: "latest",
       answer: "a",
       status: "done",
       history: [{ question: "first", answer: "b", status: "done", startedAt: 0 }],
+    }),
+  ]);
+  const actions = actionSpy();
+  const { view } = askViewOf({ store, actions });
+  const panel = panelOf();
+  view.view({ text: "" }, panel).rows[0].run();
+
+  const detail = view.view({ text: "" }, panel);
+  assert.equal(detail.keydown(press({ key: "r" }), panel), true);
+  assert.deepEqual(actions.calls, ["reset:r1"]);
+});
+
+test("the reset key acts on a single-turn record", () => {
+  const store = fakeStore([
+    record("r1", {
+      question: "only?",
+      answer: "a",
+      status: "done",
     }),
   ]);
   const actions = actionSpy();

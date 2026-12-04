@@ -432,10 +432,10 @@ async function stopRoute({ records, jobs }, request, response) {
 /**
  * Reset one threaded record to its first question and run it again.
  *
- * This is the destructive reset (the detail's X action): every settled turn is
- * dropped, the question returns to the thread title, and the snapshot is read
- * fresh. Per-request preferences are read from this request, not replayed from
- * the first attempt. The record keeps its id and position.
+ * This is the detail's R action: every settled turn is dropped, the question
+ * returns to the thread title, and the snapshot is read fresh. Per-request
+ * preferences are read from this request, not replayed from the first attempt.
+ * The record keeps its id and position.
  */
 async function resetRoute({ ctx, records, jobs, live, snapshots }, request, response) {
   if (!requireMethod(request, response, "POST")) return;
@@ -536,10 +536,10 @@ async function resetRoute({ ctx, records, jobs, live, snapshots }, request, resp
 /**
  * Regenerate the current turn of a threaded record.
  *
- * This is the R action: the earlier turns stay, the current answer and thinking
- * are cleared, and the model re-answers the current question with the frozen
- * first-turn snapshot plus the settled history. A single-turn record has no
- * history, so the frozen messages already end with its question and are sent
+ * This is the detail's X action: the earlier turns stay, the current answer and
+ * thinking are cleared, and the model re-answers the latest question with the
+ * frozen first-turn snapshot plus the settled history. A single-turn record has
+ * no history, so the frozen messages already end with its question and are sent
  * unchanged.
  */
 async function regenerateRoute({ ctx, records, jobs, live, snapshots }, request, response) {

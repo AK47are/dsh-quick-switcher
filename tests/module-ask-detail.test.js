@@ -411,6 +411,33 @@ test("prior exchanges render above the current answer", async () => {
   );
 });
 
+test("an earlier turn keeps its own thinking above its answer", async () => {
+  const detail = await loadDetail();
+  const record = makeRecord({
+    status: "done",
+    answer: "current answer",
+    history: [
+      {
+        question: "first?",
+        answer: "first answer",
+        reasoning: "first thought\nsecond line",
+        status: "done",
+        startedAt: 1,
+      },
+    ],
+  });
+  const tree = render(detail, record, translateWith(ZH));
+  const rows = find(tree, (node) => node.type === "DisclosureRow");
+
+  // The settled turn contributes one thinking row; the live turn has none, so
+  // the row above the answer is the only one on screen.
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].props.title, "思考");
+  assert.equal(rows[0].props.open, false);
+  assert.equal(rows[0].props.running, false);
+  assert.equal(summaryOf(rows[0]), "first thought");
+});
+
 test("the footer offers a follow-up after a settled answer", async () => {
   const detail = await loadDetail();
   const record = makeRecord({ status: "done", answer: "because" });
@@ -431,7 +458,7 @@ test("the footer offers a follow-up after a settled answer", async () => {
   assert.deepEqual(calls, ["ask-1"]);
 });
 
-test("the footer offers a reset only for a threaded record", async () => {
+test("the footer offers a reset for a threaded record", async () => {
   const detail = await loadDetail();
   const record = makeRecord({
     status: "done",
@@ -439,6 +466,28 @@ test("the footer offers a reset only for a threaded record", async () => {
     answer: "current",
     history: [{ question: "first", answer: "a", status: "done", startedAt: 0 }],
   });
+  const calls = [];
+  const tree = renderFooter(detail, record, translateWith(ZH), {
+    actions: {
+      reset: (target) => calls.push(target.id),
+      followUp: () => {},
+      copy: () => {},
+      regenerate: () => {},
+      fork: () => {},
+      back: () => {},
+      stop: () => {},
+    },
+  });
+  const button = buttonLabeled(tree, "重置");
+  assert.notEqual(button, null);
+  assert.equal(button.props["aria-keyshortcuts"], "r");
+  button.props.onClick();
+  assert.deepEqual(calls, ["ask-1"]);
+});
+
+test("the footer offers a reset on a single-turn record too", async () => {
+  const detail = await loadDetail();
+  const record = makeRecord({ status: "done", answer: "because" });
   const calls = [];
   const tree = renderFooter(detail, record, translateWith(ZH), {
     actions: {

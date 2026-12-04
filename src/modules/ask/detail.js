@@ -161,9 +161,14 @@ function ActionButton({ key, label, keyLabel, shortcut, onClick, disabled }) {
  * already owns the transcript's state and the test harness renders the tree
  * synchronously.
  */
-function askTurnElement(turn, t, labels, key) {
+function askTurnElement(turn, t, labels, key, thinking) {
   const labelKey = statusLabelKey(turn);
   const answer = typeof turn.answer === "string" ? turn.answer : "";
+  // A settled turn keeps the reasoning it streamed with, so the reader can
+  // reopen the thinking that led to an earlier answer. The block is collapsed
+  // like the live one; its open flag belongs to the detail, which is why it is
+  // passed in instead of living here.
+  const reasoning = displayReasoning(turn.reasoning);
   return h(
     "div",
     { key, className: "dqs-ask-turn" },
@@ -177,6 +182,16 @@ function askTurnElement(turn, t, labels, key) {
       ),
       labelKey === null ? null : h("span", { className: "dqs-ask-badge" }, t(labelKey)),
     ),
+    reasoning === ""
+      ? null
+      : AskThinkingBlock({
+          text: reasoning,
+          running: false,
+          open: thinking.open,
+          onToggle: thinking.onToggle,
+          t,
+          labels,
+        }),
     answer === ""
       ? h("span", { className: "dqs-ask-meta" }, t("askEmptyAnswer"))
       : h(primitives.MarkdownText, {
@@ -191,6 +206,20 @@ function askTurnElement(turn, t, labels, key) {
 }
 
 /**
+ * A stable key for one settled turn's expansion state.
+ *
+ * History only grows and is cleared by a reset, so the index is stable for the
+ * lifetime of a turn. The start time and question distinguish turns; the detail
+ * also clears the open set when a reset empties the transcript, because the
+ * host keeps the record's start time across that reset.
+ */
+function historyTurnKey(turn, index) {
+  const startedAt =
+    typeof turn.startedAt === "number" ? String(turn.startedAt) : `index-${String(index)}`;
+  return `${String(index)}:${startedAt}:${String(turn.question ?? "")}`;
+}
+
+/**
  * The model's own reasoning for one record, collapsed until the reader opens it.
  *
  * The collapsed row mirrors the chat panel's reasoning row: a think icon, a
@@ -201,8 +230,8 @@ function askTurnElement(turn, t, labels, key) {
  * reasoning token would bury the answer a screen reader is waiting for.
  *
  * The expansion flag is a parameter rather than local state so the detail owns
- * it: a new record remounts the detail, and the block starts collapsed again
- * without carrying the previous record's choice.
+ * it for both the live turn and every settled turn in the transcript. A new
+ * attempt starts collapsed instead of carrying the previous turn's choice.
  */
 export function AskThinkingBlock({ text, running, open, onToggle, t, labels }) {
   const summary = reasoningSummary(text, running);
@@ -289,8 +318,34 @@ export function AskDetail({ descriptor, instance, t }) {
 
   const scrollRef = React.useRef(null);
   const followRef = React.useRef(true);
-  const [thinkingOpen, setThinkingOpen] = React.useState(false);
+  // The live turn changes when a follow-up starts, even though the detail
+  // stays mounted on the same record id. Keying the open flag by the turn, not
+  // the record, makes the new reasoning start collapsed like a freshly opened
+  // record instead of inheriting the previous turn's choice.
+  const turnKey =
+    record === null
+      ? ""
+      : `${record.id}:${String(record.startedAt ?? "")}:${String(record.question ?? "")}`;
+  const [thinking, setThinking] = React.useState({ key: "", open: false });
+  const [openHistory, setOpenHistory] = React.useState(new Set());
+  const thinkingOpen = thinking.key === turnKey ? thinking.open : false;
+  const running = isRunning(record);
   const labels = markdownLabels(t);
+
+  // A regenerate or reset keeps the same record and question but starts a new
+  // attempt. Collapse the live reasoning then, so the new stream does not open
+  // a block the reader expanded for the previous answer. The state key above
+  // covers a follow-up, which changes the question without a status edge.
+  React.useEffect(() => {
+    if (running) setThinking({ key: turnKey, open: false });
+  }, [running, turnKey]);
+
+  // A reset drops every settled turn; the next thread may reuse a key from the
+  // old one because the host keeps the record's start time. Clear the open set
+  // when the transcript empties so an old expansion cannot leak into it.
+  React.useEffect(() => {
+    if (history.length === 0) setOpenHistory(new Set());
+  }, [history.length]);
 
   React.useEffect(() => {
     const node = scrollRef.current;
@@ -316,7 +371,18 @@ export function AskDetail({ descriptor, instance, t }) {
     followRef.current = node.scrollHeight - node.scrollTop - node.clientHeight < 80;
   };
 
-  const running = isRunning(record);
+  const toggleThinking = () => {
+    setThinking({ key: turnKey, open: !thinkingOpen });
+  };
+  const toggleHistoryThinking = (key) => {
+    setOpenHistory((previous) => {
+      const next = new Set(previous);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
   const usage = formatUsage(record.usage, t);
   const labelKey = statusLabelKey(record);
 
@@ -387,7 +453,13 @@ export function AskDetail({ descriptor, instance, t }) {
       : h(
           "div",
           { className: "dqs-ask-history" },
-          history.map((turn, index) => askTurnElement(turn, t, labels, `turn-${String(index)}`)),
+          history.map((turn, index) => {
+            const key = historyTurnKey(turn, index);
+            return askTurnElement(turn, t, labels, `turn-${String(index)}`, {
+              open: openHistory.has(key),
+              onToggle: () => toggleHistoryThinking(key),
+            });
+          }),
         ),
     badges.length === 0
       ? null
@@ -398,7 +470,7 @@ export function AskDetail({ descriptor, instance, t }) {
           text: reasoning,
           running,
           open: thinkingOpen,
-          onToggle: () => setThinkingOpen((value) => !value),
+          onToggle: toggleThinking,
           t,
           labels,
         }),

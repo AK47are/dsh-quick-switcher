@@ -1138,6 +1138,38 @@ test("resetting a thread returns it to the first question", async () => {
   assert.doesNotMatch(last, /more\?/u);
 });
 
+test("resetting a single-turn record re-asks its only question", async () => {
+  const requests = [];
+  let calls = 0;
+  const llm = {
+    stream(options) {
+      requests.push(options);
+      calls += 1;
+      return (async function* stream() {
+        yield { type: "text-delta", text: `answer ${String(calls)}` };
+        yield { type: "finish", reason: { kind: "stop" } };
+      })();
+    },
+  };
+  const { ctx, routes } = createContext({ agent: createAgent(), llm });
+  apply(ctx);
+
+  const { record } = await askAndWait(routes, { question: "why?" });
+  assert.equal(record.history.length, 0);
+
+  const response = await post(routes.get("/dsh-quick-switcher/ask/reset"), {
+    id: record.id,
+    includeAttachments: true,
+  });
+  assert.equal(response.status, 200, JSON.stringify(bodyOf(response)));
+  const reset = await waitForRecord(routes, record.id);
+  assert.equal(reset.question, "why?");
+  assert.equal(reset.history.length, 0);
+  assert.equal(reset.answer, "answer 2");
+  assert.equal(requests.length, 2);
+  assert.match(allText(requests[1].messages), /Side question:\nwhy\?/u);
+});
+
 test("regenerating a thread re-asks the latest question and keeps history", async () => {
   const requests = [];
   let calls = 0;

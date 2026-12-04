@@ -79,7 +79,7 @@ Type `?` or `？` and the question, then press Enter. The answer streams into th
 - `X` re-asks the latest question and keeps the earlier turns; `R` re-asks from the first question and clears the earlier turns. On a single-turn record both re-ask the only question, except `R` reads the main session again. Both read the model, level and attachment switch from the current settings and the pending card currently on screen
 - At most 3 side questions run per session and 10 globally; the ask row greys out at the cap, a follow-up names the cap, and both caps are editable in Settings
 - Record storage in Settings defaults to 1 MB and lives under `dsh-quick-switcher/ask-records` in the local DSH data directory, with the browser keeping only a cache; the readout and clearing act on the host files, and clearing takes two clicks
-- In the detail view, `i` or a click on the locked question box returns to the list, `Esc` goes up one level (follow-up to detail, detail to list, list to close), `A` follows up, `C` copies, `X` re-asks the latest question, `R` re-asks from the first question, `F` forks and `S` stops
+- In the detail view, `i` or a click on the locked question box returns to the list, `Esc` goes up one level (follow-up to detail, detail to list, list to close), `A` follows up, `C` copies, `X` re-asks the latest question, `R` re-asks from the first question, `F` forks and `S` stops. The footer keeps the fixed A, C, X, R, F, I order; without an answer A and C are greyed out and F is absent, so X stays third
 
 ## Privacy
 

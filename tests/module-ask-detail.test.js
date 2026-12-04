@@ -97,6 +97,8 @@ const ZH = {
   askTurnQuestion: "问：{question}",
   askFollowUp: "追问",
   askFollowUpCancel: "取消追问",
+  askCopy: "复制",
+  askBack: "返回",
   askRegenerate: "重新生成",
   askReset: "重置",
   hintAskSend: "发问",
@@ -121,6 +123,8 @@ const EN = {
   askTurnQuestion: "Ask: {question}",
   askFollowUp: "Follow up",
   askFollowUpCancel: "Cancel follow-up",
+  askCopy: "Copy",
+  askBack: "Back",
   askRegenerate: "Regenerate",
   askReset: "Reset",
   hintAskSend: "ask",
@@ -505,6 +509,39 @@ test("the footer offers a reset on a single-turn record too", async () => {
   assert.equal(button.props["aria-keyshortcuts"], "r");
   button.props.onClick();
   assert.deepEqual(calls, ["ask-1"]);
+});
+
+test("an empty-answer footer keeps X in the third slot", async () => {
+  const detail = await loadDetail();
+  const record = makeRecord({ status: "done", answer: "" });
+  const tree = renderFooter(detail, record, translateWith(ZH), {
+    actions: {
+      followUp: () => {},
+      copy: () => {},
+      regenerate: () => {},
+      reset: () => {},
+      fork: () => {},
+      back: () => {},
+      stop: () => {},
+    },
+  });
+  const buttons = find(
+    tree,
+    (node) => node.type === "button" && node.props?.className === "dqs-ask-btn",
+  );
+  const labels = buttons.map((button) => {
+    const span = find(button.children, (node) => node.type === "span")[0];
+    return span?.children?.[0] ?? null;
+  });
+
+  assert.deepEqual(labels, ["追问", "复制", "重新生成", "重置", "返回"]);
+  // Without an answer the first two actions have nothing to act on; they stay
+  // in place and explain themselves instead of letting the bar reflow.
+  assert.equal(buttons[0].props.disabled, true);
+  assert.equal(buttons[1].props.disabled, true);
+  assert.equal(buttons[2].props.disabled, false);
+  assert.equal(buttons[3].props.disabled, false);
+  assert.equal(buttons[4].props.disabled, false);
 });
 
 test("the footer swaps to follow-up hints and a cancel action", async () => {

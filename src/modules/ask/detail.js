@@ -497,11 +497,14 @@ export function AskDetail({ descriptor, instance, t }) {
 /**
  * The detail's action bar.
  *
- * It replaces the panel's default hints and count. Which buttons exist is
- * decided by the record's state, and every action is also reachable by letter,
- * so a keyboard user never has to tab here. The bar reuses the list footer's
- * keycap hints: actions on the left, the close hint on the right, and no
- * button frame of its own.
+ * It replaces the panel's default hints and count. A settled record keeps the
+ * fixed A, C, X, R, F, I order; Follow up and Copy stay in place as disabled
+ * actions when they do not apply, so X stays third even without an answer.
+ * Fork is still omitted when it cannot act because it follows X and R. Running
+ * keeps the narrower stop and back pair. Every action is also reachable by
+ * letter, so a keyboard user never has to tab here. The bar reuses the list
+ * footer's keycap hints: actions on the left, the close hint on the right, and
+ * no button frame of its own.
  *
  * Copy feedback comes from the mount ui store, and a record id or status change
  * clears it: a new answer makes an earlier "Copied" a lie.
@@ -558,17 +561,6 @@ export function AskFooter({ descriptor, instance, panel, t }) {
 
   const running = isRunning(record);
   const buttons = [];
-  if (!running && canFollowUp(record)) {
-    buttons.push(
-      ActionButton({
-        key: "followUp",
-        label: t("askFollowUp"),
-        keyLabel: "A",
-        shortcut: "a",
-        onClick: () => actions.followUp(record),
-      }),
-    );
-  }
   if (running) {
     buttons.push(
       ActionButton({
@@ -579,9 +571,21 @@ export function AskFooter({ descriptor, instance, panel, t }) {
         onClick: () => actions.stop(record),
       }),
     );
-  }
-  if (!running && canCopy(record)) {
-    const label = ui.copied
+  } else {
+    // The first two slots stay in place so X is always the third hint. A
+    // record without an answer cannot follow up or copy, and disabling the
+    // actions says why instead of letting the bar reflow around the gap.
+    buttons.push(
+      ActionButton({
+        key: "followUp",
+        label: t("askFollowUp"),
+        keyLabel: "A",
+        shortcut: "a",
+        onClick: () => actions.followUp(record),
+        disabled: !canFollowUp(record),
+      }),
+    );
+    const copyLabel = ui.copied
       ? t("askCopied")
       : ui.copyFailed
         ? t("askCopyFailed")
@@ -589,16 +593,15 @@ export function AskFooter({ descriptor, instance, panel, t }) {
     buttons.push(
       ActionButton({
         key: "copy",
-        label,
+        label: copyLabel,
         keyLabel: "C",
         shortcut: "c",
         onClick: () => {
           void actions.copy(record);
         },
+        disabled: !canCopy(record),
       }),
     );
-  }
-  if (!running && canRegenerate(record)) {
     buttons.push(
       ActionButton({
         key: "regenerate",
@@ -606,10 +609,9 @@ export function AskFooter({ descriptor, instance, panel, t }) {
         keyLabel: "X",
         shortcut: "x",
         onClick: () => actions.regenerate(record),
+        disabled: !canRegenerate(record),
       }),
     );
-  }
-  if (!running && canReset(record)) {
     buttons.push(
       ActionButton({
         key: "reset",
@@ -619,22 +621,23 @@ export function AskFooter({ descriptor, instance, panel, t }) {
         onClick: () => {
           void actions.reset(record);
         },
+        disabled: !canReset(record),
       }),
     );
-  }
-  if (!running && canFork(record)) {
-    buttons.push(
-      ActionButton({
-        key: "fork",
-        label: ui.forking ? t("askForking") : t("askFork"),
-        keyLabel: "F",
-        shortcut: "f",
-        onClick: () => {
-          void actions.fork(record);
-        },
-        disabled: ui.forking,
-      }),
-    );
+    if (canFork(record)) {
+      buttons.push(
+        ActionButton({
+          key: "fork",
+          label: ui.forking ? t("askForking") : t("askFork"),
+          keyLabel: "F",
+          shortcut: "f",
+          onClick: () => {
+            void actions.fork(record);
+          },
+          disabled: ui.forking,
+        }),
+      );
+    }
   }
   buttons.push(
     ActionButton({

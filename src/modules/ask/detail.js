@@ -527,34 +527,20 @@ export function AskFooter({ descriptor, instance, panel, t }) {
 
   if (record === null || actions === null || actions === undefined) return null;
 
-  // The follow-up input is the panel's own input, so this bar only explains
-  // Enter and offers the way back; send stays on the key the panel already
-  // handles. The typed text lives in the shell, not in this descriptor.
+  // The follow-up input is the panel's own input, so Enter needs no hint: it
+  // is the panel's send key already. The bar only names the way out. Esc is
+  // the single cancel path because every letter, including `i`, now belongs
+  // to the question. The typed text lives in the shell, not here.
   if (followUpMode) {
     return h(
       "div",
       { className: "dqs-ask-footer" },
-      h(
-        "div",
-        { className: "dqs-ask-actions" },
-        h(
-          "span",
-          { className: "dqs-ask-hint" },
-          h("kbd", { className: "dqs-keycap" }, "Enter"),
-          t("hintAskSend"),
-        ),
-        ActionButton({
-          key: "cancelFollowUp",
-          label: t("askFollowUpCancel"),
-          keyLabel: null,
-          onClick: () => actions.back(panel),
-        }),
-      ),
+      h("div", { className: "dqs-ask-actions" }),
       h(
         "span",
         { className: "dqs-ask-hint" },
         h("kbd", { className: "dqs-keycap" }, "Esc"),
-        t("askBack"),
+        t("askFollowUpCancel"),
       ),
     );
   }

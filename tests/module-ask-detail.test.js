@@ -96,7 +96,7 @@ const ZH = {
   askEmptyAnswer: "没有返回内容",
   askTurnQuestion: "问：{question}",
   askFollowUp: "追问",
-  askFollowUpCancel: "取消追问",
+  askFollowUpCancel: "取消",
   askCopy: "复制",
   askBack: "返回",
   askRegenerate: "重新生成",
@@ -122,7 +122,7 @@ const EN = {
   askEmptyAnswer: "No content returned",
   askTurnQuestion: "Ask: {question}",
   askFollowUp: "Follow up",
-  askFollowUpCancel: "Cancel follow-up",
+  askFollowUpCancel: "Cancel",
   askCopy: "Copy",
   askBack: "Back",
   askRegenerate: "Regenerate",
@@ -544,29 +544,30 @@ test("an empty-answer footer keeps X in the third slot", async () => {
   assert.equal(buttons[4].props.disabled, false);
 });
 
-test("the footer swaps to follow-up hints and a cancel action", async () => {
+test("the follow-up footer only names Esc as the way out", async () => {
   const detail = await loadDetail();
   const record = makeRecord({ status: "done", answer: "because" });
-  const calls = [];
-  const panel = { id: "panel" };
-  const tree = detail.AskFooter({
-    descriptor: { props: { id: record.id, followUp: true } },
-    instance: {
-      ...makeInstance(record),
-      actions: { back: (target) => calls.push(target) },
-    },
-    panel,
-    t: translateWith(ZH),
-  });
+  const tree = renderFooter(detail, record, translateWith(ZH), { followUp: true });
 
+  assert.equal(buttonLabeled(tree, "取消"), null);
   assert.equal(buttonLabeled(tree, "复制"), null);
   assert.equal(buttonLabeled(tree, "追问"), null);
-  const cancel = buttonLabeled(tree, "取消追问");
-  assert.notEqual(cancel, null);
+  // Enter is already the panel's send key; repeating it in the footer was
+  // noise. Only the Esc exit remains.
   assert.equal(
     find(tree, (node) => node.type === "kbd" && node.children?.[0] === "Enter").length,
+    0,
+  );
+  assert.equal(
+    find(tree, (node) => node.type === "kbd" && node.children?.[0] === "Esc").length,
     1,
   );
-  cancel.props.onClick();
-  assert.deepEqual(calls, [panel]);
+  assert.ok(
+    find(
+      tree,
+      (node) =>
+        node.props?.className === "dqs-ask-hint" &&
+        node.children?.includes("取消"),
+    ).length > 0,
+  );
 });

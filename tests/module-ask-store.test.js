@@ -731,12 +731,36 @@ test("the event channel retries a failed request and a non-SSE response", async 
       }),
     };
   };
-  const handle = openAskEvents((payload) => received.push(payload), {
-    fetchImpl,
-    delays: [5, 5, 5],
+  let resolveHello;
+  const helloFrame = new Promise((resolve) => {
+    resolveHello = resolve;
   });
-  await new Promise((resolve) => setTimeout(resolve, 80));
-  handle.close();
+  const handle = openAskEvents(
+    (payload) => {
+      received.push(payload);
+      if (payload.type === "hello") resolveHello();
+    },
+    { fetchImpl, delays: [5, 5, 5] },
+  );
+  let timer;
+  try {
+    // Windows floors a 5ms retry timer to about 15.6ms, so a loaded runner
+    // can stretch three attempts past any fixed budget; wait for the frame
+    // the third attempt carries, and keep a deadline so a channel that stops
+    // retrying still fails instead of hanging the file.
+    await Promise.race([
+      helloFrame,
+      new Promise((_resolve, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("the event channel never reached its third attempt")),
+          2000,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+    handle.close();
+  }
   assert.ok(calls >= 3);
   assert.equal(received[0]?.type, "hello");
 });

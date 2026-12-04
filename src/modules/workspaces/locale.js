@@ -22,6 +22,9 @@ export const locale = {
     "workspacePathFailed": "无法读取工作区路径",
     "workspacesTitle": "工作区",
     "workspacesDescription": "按工作区浏览会话或新建会话；Tab 补全标题，Shift+Enter 进入工作区路径。数据来自会话模块。",
+    "settingsOpenCurrentWorkspaceTitle": "命令进入当前工作区",
+    "settingsOpenCurrentWorkspaceDescription": "按「快速切换器：工作区」打开时，直接进入主视图保留会话所属工作区的作用域；没有当前工作区时退回工作区列表。",
+    "settingsOpenCurrentWorkspaceHint": "关闭后命令回到工作区列表",
   },
   en: {
     "placeholderWorkspaces": "Search by workspace title or path",
@@ -44,6 +47,9 @@ export const locale = {
     "workspacePathFailed": "Could not read the workspace path",
     "workspacesTitle": "Workspaces",
     "workspacesDescription": "Browse sessions by workspace or start a new one; Tab completes the title, Shift+Enter opens the workspace-path mode. The data comes from the sessions module.",
+    "settingsOpenCurrentWorkspaceTitle": "Command opens the current workspace",
+    "settingsOpenCurrentWorkspaceDescription": "The Workspaces command starts scoped to the workspace of the session the main view holds, and falls back to the workspace list when there is none.",
+    "settingsOpenCurrentWorkspaceHint": "Turn off to open the workspace list instead",
   },
 };
 

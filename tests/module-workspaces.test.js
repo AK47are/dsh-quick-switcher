@@ -29,10 +29,11 @@ function panelOf(overrides = {}) {
   };
 }
 
-function createHarness() {
+function createHarness(options = {}) {
   const bus = createSharedStores();
   const shared = bus.store("session-data");
   const calls = { started: [], rows: [], errors: [] };
+  const settingValue = options.settingValue ?? true;
   const api = {
     id: "workspaces",
     t,
@@ -48,7 +49,11 @@ function createHarness() {
       const dispose = callback();
       return typeof dispose === "function" ? dispose : () => {};
     },
-    settings: { get: () => undefined, set() {}, subscribe: () => () => {} },
+    settings: {
+      get: (field) => (field === "openInCurrentWorkspace" ? settingValue : undefined),
+      set() {},
+      subscribe: () => () => {},
+    },
     log: {},
   };
   const spec = workspaces.setup(api);
@@ -365,4 +370,72 @@ test("a published snapshot asks the open panel for one more render", () => {
   mounted.dispose();
   harness.publish();
   assert.equal(notifications, 1);
+});
+
+test("the mode command seeds the retained workspace scope", () => {
+  const harness = createHarness();
+  harness.publish({ retainedWorkspaceId: "w1" });
+  const seed = harness.spec.entry.seedOf();
+  assert.equal(seed, "+Work ");
+  const state = harness.matcher.match(seed);
+  assert.equal(state.mode, "scope");
+  assert.equal(state.workspace.workspaceId, "w1");
+  assert.equal(state.filter, "");
+
+  // A filter typed inside the scope is still the seeded workspace, not the
+  // first workspace whose title happens to match.
+  const filtered = harness.matcher.match("+Work bet");
+  assert.equal(filtered.mode, "scope");
+  assert.equal(filtered.workspace.workspaceId, "w1");
+  assert.equal(filtered.filter, "bet");
+});
+
+test("turning the switch off returns the command to the workspace list", () => {
+  const harness = createHarness({ settingValue: false });
+  harness.publish({ retainedWorkspaceId: "w1" });
+  assert.equal(harness.spec.entry.seedOf(), "+");
+  assert.deepEqual(harness.matcher.match("+"), { mode: "list", filter: "" });
+});
+
+test("a snapshot without a retained workspace keeps the bare plus", () => {
+  const harness = createHarness();
+  harness.publish();
+  assert.equal(harness.spec.entry.seedOf(), "+");
+  // The id does not name a row the list can render.
+  harness.publish({ retainedWorkspaceId: "w9" });
+  assert.equal(harness.spec.entry.seedOf(), "+");
+});
+
+test("the seeded token pins the workspace id across equal titles", () => {
+  const harness = createHarness();
+  const entries = [entryOf("s1", "Alpha")];
+  const same = [
+    { workspaceId: "w1", title: "Same", path: "/a", sessions: entries, count: 1, updatedAt: 1 },
+    { workspaceId: "w2", title: "Same", path: "/b", sessions: entries, count: 1, updatedAt: 0 },
+  ];
+  harness.shared.publish({
+    entries,
+    currentId: null,
+    retainedWorkspaceId: "w2",
+    workspaceRows: same,
+    rowFor: () => ({ key: "s:s1", title: "Alpha", run() {} }),
+  });
+  const seed = harness.spec.entry.seedOf();
+  assert.equal(seed, "+Same ");
+  assert.equal(harness.matcher.match(seed).workspace.workspaceId, "w2");
+  assert.equal(harness.matcher.match("+Same alp").workspace.workspaceId, "w2");
+
+  // Leaving the token drops the pin; a later manual scope follows the title
+  // grammar again and picks the first matching workspace.
+  harness.matcher.match("+");
+  assert.equal(harness.matcher.match("+Same ").workspace.workspaceId, "w1");
+});
+
+test("the workspace module declares the switch on by default", () => {
+  const harness = createHarness();
+  const field = harness.spec.settings.groups[0].fields[0];
+  assert.equal(field.id, "openInCurrentWorkspace");
+  assert.equal(field.type, "boolean");
+  assert.equal(field.default, true);
+  assert.equal(field.labelKey, "settingsOpenCurrentWorkspaceTitle");
 });

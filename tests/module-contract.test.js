@@ -172,7 +172,7 @@ test("the real client manifest registers every module and its contributions", as
   );
   assert.deepEqual(
     harness.registry.settingsGroups().map((entry) => entry.moduleId),
-    ["sessions", "files", "ask"],
+    ["sessions", "workspaces", "files", "ask"],
   );
   assert.equal(harness.registry.viewsOf("ask").moduleId, "ask");
   assert.equal(typeof harness.registry.viewsOf("ask").renderer.content, "function");
@@ -303,6 +303,7 @@ test("the real client manifest registers every module and its contributions", as
     model.groups.map((entry) => [entry.moduleId, entry.isEnabled]),
     [
       ["sessions", true],
+      ["workspaces", true],
       ["files", true],
       ["ask", true],
     ],

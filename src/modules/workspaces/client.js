@@ -24,10 +24,47 @@ function matchScopeTitle(text, workspaces) {
   return candidates.reduce((best, next) => (next.title.length > best.title.length ? next : best));
 }
 
+const OPEN_CURRENT_FIELD = "openInCurrentWorkspace";
+
 export default defineModule("workspaces", (api) => {
   // The session list and its workspace grouping are owned by the sessions
   // module; this module only reads the projection another module published.
   const shared = api.shared.store("session-data");
+
+  /**
+   * The workspace the next open should land in, kept until the query leaves
+   * the token.
+   *
+   * Entering a scope by hand or from the list resolves by title, which cannot
+   * tell two equal titles apart. The list already pins the id it entered; the
+   * mode command has no row to remember, so its seed resolves the id here and
+   * the matcher reuses it for that exact query.
+   */
+  let pendingSeed = null;
+
+  /**
+   * The query the workspace mode command opens with.
+   *
+   * The current workspace comes from the published session snapshot rather
+   * than DSH services, so the token always names a row the list can render; a
+   * snapshot without one (sessions module off, first render, no retained
+   * session, ungrouped session) keeps the static workspace list.
+   */
+  function currentWorkspaceSeed() {
+    // A previous command may have parked a workspace that never opened.
+    pendingSeed = null;
+    if (api.settings.get(OPEN_CURRENT_FIELD) === false) return "+";
+    const data = shared.getSnapshot();
+    const workspaceId = data?.retainedWorkspaceId;
+    if (typeof workspaceId !== "string" || workspaceId === "") return "+";
+    const workspace = (data?.workspaceRows ?? []).find((row) => row.workspaceId === workspaceId);
+    if (workspace === undefined || typeof workspace.title !== "string" || workspace.title === "") {
+      return "+";
+    }
+    const token = `+${workspace.title} `;
+    pendingSeed = { workspaceId, token };
+    return token;
+  }
 
   function startSession(panel, workspaceId) {
     try {
@@ -51,8 +88,30 @@ export default defineModule("workspaces", (api) => {
     // The workspace list renders rows the sessions module publishes, so its
     // switch row warns when that module is off even though no import connects them.
     dependencies: ["sessions"],
-    entry: { seed: "+" },
+    // The static seed stays "+" for the empty-state trigger sentence and as the
+    // fallback; the resolver lands the command in the current workspace.
+    entry: { seed: "+", seedOf: currentWorkspaceSeed },
     locale,
+    // Default on: the command is the explicit way into workspace browsing, and
+    // the workspace list is still one deleted scope token away. The switch lives
+    // on this module because the landing it controls belongs to this mode.
+    settings: {
+      labelKey: "workspacesTitle",
+      groups: [
+        {
+          fields: [
+            {
+              id: OPEN_CURRENT_FIELD,
+              type: "boolean",
+              default: true,
+              labelKey: "settingsOpenCurrentWorkspaceTitle",
+              descriptionKey: "settingsOpenCurrentWorkspaceDescription",
+              hintKey: "settingsOpenCurrentWorkspaceHint",
+            },
+          ],
+        },
+      ],
+    },
     mount(panel) {
       // Enter remembers the exact workspace id, so two workspaces that share a
       // title stay unambiguous while the user keeps editing the filter.
@@ -218,7 +277,15 @@ export default defineModule("workspaces", (api) => {
             match(query) {
               if (!query.startsWith("+")) {
                 completedQuery = null;
+                pendingSeed = null;
                 return null;
+              }
+              // A seeded workspace stays pinned while the query still starts
+              // with its token. Typing a filter inside the scope therefore
+              // cannot fall back to the first workspace with the same title,
+              // which is the condition the list-entry pin already covers.
+              if (pendingSeed !== null && !query.startsWith(pendingSeed.token)) {
+                pendingSeed = null;
               }
               // A Tab completion stays on the workspace list for this exact
               // query; only the next key (Enter or a space) may open the scope.
@@ -227,6 +294,19 @@ export default defineModule("workspaces", (api) => {
               }
               completedQuery = null;
               const { workspaceRows } = snapshot();
+              const seededWorkspace =
+                pendingSeed === null
+                  ? undefined
+                  : workspaceRows.find(
+                      (workspace) => workspace.workspaceId === pendingSeed.workspaceId,
+                    );
+              if (seededWorkspace !== undefined && query.startsWith(pendingSeed.token)) {
+                return {
+                  mode: "scope",
+                  workspace: seededWorkspace,
+                  filter: query.slice(pendingSeed.token.length),
+                };
+              }
               if (pinned !== null && !query.startsWith(pinned.token)) pinned = null;
               const rest = query.slice(1);
               const pinnedWorkspace =

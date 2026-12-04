@@ -127,6 +127,40 @@ test("a main panel makes every session non-current and unpins nothing", () => {
   assert.equal(data.entries[0].pinned, true);
 });
 
+test("the retained workspace survives a main panel and includes blank sessions", () => {
+  const list = sessionList([
+    { id: "s1", title: "Draft", blank: true, retainedBy: { mainView: 1 } },
+  ]);
+  const data = projectSessionData({
+    sessionList: list,
+    workspaceList: workspacesOf(["s1"]),
+    statuses: new Map(),
+    activePanelId: "plugin-page",
+    accessTimes: new Map(),
+    pendingOrder: undefined,
+  });
+  // The list has no current session while a main panel covers it, but the
+  // workspace seed still has to know where the conversation lives.
+  assert.equal(data.currentId, null);
+  assert.deepEqual(data.entries, []);
+  assert.equal(data.retainedWorkspaceId, "w1");
+});
+
+test("a session outside every workspace has no retained workspace", () => {
+  const list = sessionList([
+    { id: "s1", title: "One", updatedAt: 1000, retainedBy: { mainView: 1 } },
+  ]);
+  const data = projectSessionData({
+    sessionList: list,
+    workspaceList: workspacesOf([]),
+    statuses: new Map(),
+    activePanelId: null,
+    accessTimes: new Map(),
+    pendingOrder: undefined,
+  });
+  assert.equal(data.retainedWorkspaceId, null);
+});
+
 test("the pending order setting flips the warning group's order", () => {
   // s0 stays pinned and ahead of the group, so the assertion sees the pending
   // comparator rather than the previous-session row.

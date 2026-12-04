@@ -22,6 +22,8 @@ Each mode is a list behind the same input box, and a trigger character at the st
 
 The side-question trigger also works at the end of the input, so `what changed?` asks a question while `@file?` still filters files. The other triggers only count at the very start; the command trigger also accepts the Chinese-punctuation `》`, the history trigger the fullwidth `！`, and the archive trigger the fullwidth `～`.
 
+The "Quick switcher: Workspaces" command skips the workspace list and opens with "+Current workspace title " in the input. The current workspace is the one that owns the conversation the main view holds: a blank session counts, and a main panel covering it does not remove it. Without a current workspace, or with "Command opens the current workspace" turned off in Settings, the command falls back to the workspace list.
+
 Shift+Enter on a workspace row enters the `=` mode with that workspace's parent directory; the path stays editable, Tab enters a subdirectory, and Enter registers it and opens a new session.
 
 ## Install
@@ -59,6 +61,7 @@ Press Ctrl+Shift+K (⇧⌘K on macOS) to open the panel, type to filter, move wi
 - The first visible row always carries Alt + 1 (⌥ 1 on macOS, Alt 1 on Linux), and rows past the ninth have no jump hint
 - Footer keycaps follow the platform: ⌃, ⌥, ⇧ and ⌘ on macOS, Ctrl, Alt, Shift and Meta on Windows and Linux, with + between keys only on Windows; prose still writes Shift+Enter
 - Every mode with an entry command registers "Quick switcher: <mode>", unbound by default
+- "Quick switcher: Workspaces" opens the current workspace's scope directly; the switch in Workspaces settings sends it back to the workspace list
 - Settings can switch each mode on or off, and choose the mode a plain open lands on
 
 ![The module switches in Settings](https://raw.githubusercontent.com/AK47are/dsh-quick-switcher/main/.agents/docs/assets/settings-modules.png)

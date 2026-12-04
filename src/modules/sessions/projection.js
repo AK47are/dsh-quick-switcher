@@ -313,6 +313,27 @@ export function collectWorkspaceRows(workspaceList, entries) {
   return rows;
 }
 
+/**
+ * The workspace that owns one session.
+ *
+ * Membership exists only in the workspace snapshot's `sessionIds`, so this
+ * scans it instead of comparing paths. A session outside every workspace, or a
+ * snapshot that has not arrived yet, has no workspace. A blank session does:
+ * the host attaches it to the workspace it was created in, even though the
+ * visible session lists skip it.
+ */
+export function workspaceIdOfSession(workspaceList, sessionId) {
+  if (typeof sessionId !== "string" || sessionId === "") return null;
+  for (const workspace of workspaceList?.items ?? []) {
+    if (!Array.isArray(workspace?.sessionIds)) continue;
+    if (!workspace.sessionIds.includes(sessionId)) continue;
+    return typeof workspace.workspaceId === "string" && workspace.workspaceId !== ""
+      ? workspace.workspaceId
+      : null;
+  }
+  return null;
+}
+
 /** One shared snapshot for both the default list and the workspace scope. */
 export function projectSessionData({
   sessionList,
@@ -335,6 +356,9 @@ export function projectSessionData({
     entries,
     archivedEntries,
     currentId,
+    // Kept apart from `currentId`: a main panel covers the conversation without
+    // releasing it, and the workspace seed must still know where the user is.
+    retainedWorkspaceId: workspaceIdOfSession(workspaceList, retainedSessionId(sessionList)),
     workspaceRows: collectWorkspaceRows(workspaceList, entries),
   };
 }

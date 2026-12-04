@@ -267,6 +267,11 @@ export function SwitcherShell({
       if (seed === "") input.select?.();
       else input.setSelectionRange?.(input.value.length, input.value.length);
     }
+    // A seeded query can land on a list whose first row is an action row (the
+    // workspace scope puts 新建会话 first). The caret must start on the first
+    // row the user can open; a caller that wants an action row selects it
+    // explicitly through `selectedKey`.
+    setSelected((value) => (rows[value]?.action === true ? firstContentIndex(rows) : value));
     return () => {
       if (skipRestore.current) return;
       const previous = previousFocus.current;
@@ -307,7 +312,10 @@ export function SwitcherShell({
     setQuery(seed);
     setError(null);
     setNotice(null);
-    setSelected(0);
+    // The new rows are not in this render yet; resolve the seed now so the
+    // caret starts where a typed query would place it, skipping action rows.
+    const next = mounted.resolve(seed);
+    setSelected(next === null || next === undefined ? 0 : firstContentIndex(next.view.rows));
     setCaretRequest((value) => value + 1);
   }, [generation, seed]);
 

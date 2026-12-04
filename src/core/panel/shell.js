@@ -616,7 +616,7 @@ export function SwitcherShell({
           t: footerT,
         })
     : [
-        h(Hints, { key: "hints", hints }),
+        h(Hints, { key: "hints", hints, platform: shortcutPlatform }),
         h("div", { key: "count", className: "dqs-count" }, view.count),
       ];
 

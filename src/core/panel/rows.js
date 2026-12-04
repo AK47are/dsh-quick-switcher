@@ -6,8 +6,13 @@ import { jumpKeys } from "./digit-jump.js";
 
 const h = React.createElement;
 
-export function Keycap({ children }) {
-  return h("kbd", { className: "dqs-keycap" }, children);
+/**
+ * A bordered key the footer asks the user to press. `label` replaces the text
+ * for screen readers, so a glyph such as the Option symbol is announced as the
+ * word it stands for.
+ */
+export function Keycap({ children, label }) {
+  return h("kbd", { className: "dqs-keycap", "aria-label": label }, children);
 }
 
 /**

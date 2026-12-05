@@ -30,9 +30,13 @@ Shift+Enter on a workspace row enters the `=` mode with that workspace's parent 
 
 DSH 0.2.2 or newer is required, and only the Web surface is supported.
 
-The npm package is not published yet, so install from source for now.
+From the plugin manager's Discover tab:
 
-From source:
+1. Open Settings, then the Plugins page and its Discover tab
+2. Add the index `https://raw.githubusercontent.com/AK47are/dsh-quick-switcher/main/market/index.json`
+3. Install `dsh-quick-switcher`. 1.7.0 and later install from npm; 1.6.0 and earlier entries still use a git source, where pnpm stops at `prepare`, so allow the pending build scripts and retry
+
+From source (development):
 
 ```
 git clone https://github.com/AK47are/dsh-quick-switcher.git
@@ -42,11 +46,7 @@ npm install
 
 `npm install` builds `client.js` and `host.js`. Install this directory as a local bundle in the current profile and refresh the page; run `npm run build` again after pulling changes.
 
-The repository also publishes its own market index:
-
-1. Open Settings, then the Plugins page and its Discover tab
-2. Add the index `https://raw.githubusercontent.com/AK47are/dsh-quick-switcher/main/market/index.json`
-3. Install `dsh-quick-switcher`, whose source in the index is a commit-pinned git URL; pnpm stops at `prepare`, so allow the pending build scripts when the plugin manager lists them and retry
+Upgrading from 1.6.0 needs the `=` mode's shortcut rebound; the old side-question browser document is no longer imported. A Discover install of 1.7.0 updates from npm without re-adding the index.
 
 ## Use
 
@@ -100,7 +100,7 @@ Apart from the model request a side question makes, the plugin sends nothing.
 
 - DSH Web only; there is no TUI surface
 - Linux Web has no default shortcut; DSH 0.2.2-rc.1 only allows `Ctrl+/`, `Ctrl+Shift+,` and `Ctrl+Shift+.`, so pick one of them in Edit shortcuts
-- Upgrading from 1.6.0 needs the `=` mode's shortcut rebound, and old side-question records are not guaranteed to migrate
+- Upgrading from 1.6.0 needs the `=` mode's shortcut rebound, and the old side-question browser document is no longer imported
 - Side question needs a configured model provider
 - Several features read DSH internals, so a DSH release that renames them can break a mode until it is updated
 - Archived sessions never appear in the default and workspace lists, only in the `~` archive mode; blank drafts and subagent sessions never appear in any list; and browser-local state does not follow you to another browser

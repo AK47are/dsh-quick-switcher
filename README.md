@@ -30,9 +30,13 @@
 
 需要 DSH 0.2.2 或更新版本，且只支持 Web 端。
 
-npm 包尚未发布，目前从源码安装。
+从插件管理器的 Discover 安装：
 
-从源码安装：
+1. 打开设置，进入插件页的 Discover 标签页
+2. 添加索引 `https://raw.githubusercontent.com/AK47are/dsh-quick-switcher/main/market/index.json`
+3. 安装 `dsh-quick-switcher`。1.7.0 及以后从 npm 安装；1.6.0 及更早的条目仍是 git 源，pnpm 会拦下 `prepare`，插件管理器列出待允许的构建脚本时点允许并重试
+
+从源码安装（开发用）：
 
 ```
 git clone https://github.com/AK47are/dsh-quick-switcher.git
@@ -42,11 +46,7 @@ npm install
 
 `npm install` 会生成 `client.js` 与 `host.js`。把本目录作为本地 bundle 装进当前 profile，刷新页面即可使用；更新源码后重新跑一次 `npm run build`。
 
-也可以从项目自带的市场索引安装：
-
-1. 打开设置，进入插件页的 Discover 标签页
-2. 添加索引 `https://raw.githubusercontent.com/AK47are/dsh-quick-switcher/main/market/index.json`
-3. 安装 `dsh-quick-switcher`，索引的安装源是钉住 commit 的 git 地址，pnpm 会拦下 `prepare`，插件管理器列出待允许的构建脚本时点允许并重试
+从 1.6.0 升级时，`=` 模式的旧键位需要重新绑定；旧侧问记录不再导入。Discover 安装的 1.7.0 从 npm 更新，不需要重装索引。
 
 ## 使用
 
@@ -100,7 +100,7 @@ npm install
 
 - 只支持 DSH Web，没有 TUI 版本
 - Linux Web 没有默认快捷键，DSH 0.2.2-rc.1 只放行 `Ctrl+/`、`Ctrl+Shift+,`、`Ctrl+Shift+.`，需要在「编辑快捷键」里改成其中之一
-- 从 1.6.0 升级时，`=` 模式的旧键位需要重新绑定，旧侧问记录不保证迁移
+- 从 1.6.0 升级时，`=` 模式的旧键位需要重新绑定，旧侧问记录不再导入
 - 侧问需要已配置的模型供应商
 - 多个功能读取 DSH 的内部接口，DSH 改名后对应模式会失效，直到插件跟进
 - 已归档会话不出现在主列表与工作区列表，只在 `~` 归档模式里出现；空白草稿与子智能体在任何列表都不出现；浏览器本地状态也不会跟着你换到另一个浏览器

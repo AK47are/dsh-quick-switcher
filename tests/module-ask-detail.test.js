@@ -101,7 +101,7 @@ const ZH = {
   askBack: "返回",
   askRegenerate: "重新生成",
   askReset: "重置",
-  hintAskSend: "发问",
+  hintAskConfirm: "确认",
   hintClose: "关闭",
   usageInput: "输入",
   usageOutput: "输出",
@@ -127,7 +127,7 @@ const EN = {
   askBack: "Back",
   askRegenerate: "Regenerate",
   askReset: "Reset",
-  hintAskSend: "ask",
+  hintAskConfirm: "Confirm",
   hintClose: "close",
   usageInput: "input",
   usageOutput: "output",
@@ -449,7 +449,6 @@ test("the footer offers a follow-up after a settled answer", async () => {
   const tree = renderFooter(detail, record, translateWith(ZH), {
     actions: {
       followUp: (target) => calls.push(target.id),
-      back: () => calls.push("back"),
     },
   });
   const button = buttonLabeled(tree, "追问");
@@ -478,7 +477,6 @@ test("the footer offers a reset for a threaded record", async () => {
       copy: () => {},
       regenerate: () => {},
       fork: () => {},
-      back: () => {},
       stop: () => {},
     },
   });
@@ -500,7 +498,6 @@ test("the footer offers a reset on a single-turn record too", async () => {
       copy: () => {},
       regenerate: () => {},
       fork: () => {},
-      back: () => {},
       stop: () => {},
     },
   });
@@ -521,7 +518,6 @@ test("an empty-answer footer keeps X in the third slot", async () => {
       regenerate: () => {},
       reset: () => {},
       fork: () => {},
-      back: () => {},
       stop: () => {},
     },
   });
@@ -534,17 +530,18 @@ test("an empty-answer footer keeps X in the third slot", async () => {
     return span?.children?.[0] ?? null;
   });
 
-  assert.deepEqual(labels, ["追问", "复制", "重新生成", "重置", "返回"]);
+  // The exit is not an action: no 返回 button sits in the bar, so the settled
+  // order ends at 重置 and Fork stays absent without an answer.
+  assert.deepEqual(labels, ["追问", "复制", "重新生成", "重置"]);
   // Without an answer the first two actions have nothing to act on; they stay
   // in place and explain themselves instead of letting the bar reflow.
   assert.equal(buttons[0].props.disabled, true);
   assert.equal(buttons[1].props.disabled, true);
   assert.equal(buttons[2].props.disabled, false);
   assert.equal(buttons[3].props.disabled, false);
-  assert.equal(buttons[4].props.disabled, false);
 });
 
-test("the follow-up footer only names Esc as the way out", async () => {
+test("the follow-up footer names Enter and Esc", async () => {
   const detail = await loadDetail();
   const record = makeRecord({ status: "done", answer: "because" });
   const tree = renderFooter(detail, record, translateWith(ZH), { followUp: true });
@@ -552,15 +549,23 @@ test("the follow-up footer only names Esc as the way out", async () => {
   assert.equal(buttonLabeled(tree, "取消"), null);
   assert.equal(buttonLabeled(tree, "复制"), null);
   assert.equal(buttonLabeled(tree, "追问"), null);
-  // Enter is already the panel's send key; repeating it in the footer was
-  // noise. Only the Esc exit remains.
+  // Enter sends the typed question and Esc cancels back to the locked record;
+  // the bar names both, like every other footer names its keys.
   assert.equal(
     find(tree, (node) => node.type === "kbd" && node.children?.[0] === "Enter").length,
-    0,
+    1,
   );
   assert.equal(
     find(tree, (node) => node.type === "kbd" && node.children?.[0] === "Esc").length,
     1,
+  );
+  assert.ok(
+    find(
+      tree,
+      (node) =>
+        node.props?.className === "dqs-ask-hint" &&
+        node.children?.includes("确认"),
+    ).length > 0,
   );
   assert.ok(
     find(

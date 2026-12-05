@@ -498,18 +498,22 @@ export function AskDetail({ descriptor, instance, t }) {
  * The detail's action bar.
  *
  * It replaces the panel's default hints and count. A settled record keeps the
- * fixed A, C, X, R, F, I order; Follow up and Copy stay in place as disabled
+ * fixed A, C, X, R, F order; Follow up and Copy stay in place as disabled
  * actions when they do not apply, so X stays third even without an answer.
  * Fork is still omitted when it cannot act because it follows X and R. Running
- * keeps the narrower stop and back pair. Every action is also reachable by
- * letter, so a keyboard user never has to tab here. The bar reuses the list
- * footer's keycap hints: actions on the left, the close hint on the right, and
- * no button frame of its own.
+ * keeps only the stop action. Every action is also reachable by letter, so a
+ * keyboard user never has to tab here. The bar reuses the list footer's keycap
+ * hints: actions on the left, the Esc exit on the right, and no button frame
+ * of its own.
+ *
+ * The follow-up bar is the one state that still names Enter: the input above it
+ * is editable and Enter sends the typed question. The settled bar has no Enter
+ * action to name, so it only shows the way out.
  *
  * Copy feedback comes from the mount ui store, and a record id or status change
  * clears it: a new answer makes an earlier "Copied" a lie.
  */
-export function AskFooter({ descriptor, instance, panel, t }) {
+export function AskFooter({ descriptor, instance, t }) {
   const id = descriptor?.props?.id ?? null;
   const followUpMode = descriptor?.props?.followUp === true;
   const record = useAskRecord(instance, id);
@@ -527,15 +531,25 @@ export function AskFooter({ descriptor, instance, panel, t }) {
 
   if (record === null || actions === null || actions === undefined) return null;
 
-  // The follow-up input is the panel's own input, so Enter needs no hint: it
-  // is the panel's send key already. The bar only names the way out. Esc is
-  // the single cancel path because every letter, including `i`, now belongs
-  // to the question. The typed text lives in the shell, not here.
+  // The follow-up input is the panel's own input, so Enter is the send key the
+  // panel already handles; the bar still names it, like every other mode's
+  // footer names its primary key. Esc is the single cancel path because every
+  // letter belongs to the question. The typed text lives in the shell, not
+  // here.
   if (followUpMode) {
     return h(
       "div",
       { className: "dqs-ask-footer" },
-      h("div", { className: "dqs-ask-actions" }),
+      h(
+        "div",
+        { className: "dqs-ask-actions" },
+        h(
+          "span",
+          { className: "dqs-ask-hint" },
+          h("kbd", { className: "dqs-keycap" }, "Enter"),
+          t("hintAskConfirm"),
+        ),
+      ),
       h(
         "span",
         { className: "dqs-ask-hint" },
@@ -625,18 +639,9 @@ export function AskFooter({ descriptor, instance, panel, t }) {
       );
     }
   }
-  buttons.push(
-    ActionButton({
-      key: "back",
-      label: t("askBack"),
-      keyLabel: "I",
-      shortcut: "i",
-      onClick: () => actions.back(panel),
-    }),
-  );
-
   // The actions sit side by side like the list footer's hints: the keycap and
-  // the label inside each action, one gap between actions.
+  // the label inside each action, one gap between actions. The exit is not an
+  // action: Esc is the only way out and the hint on the right names it.
   return h(
     "div",
     { className: "dqs-ask-footer" },

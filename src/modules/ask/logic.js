@@ -227,26 +227,24 @@ export function isEditableTarget(target) {
 /**
  * Map one keydown inside the side-question detail to the action it triggers.
  *
- * `i` takes the vim insert meaning: it hands the keyboard back to the input.
- * The quick switcher is a modal, so this panel owns the gesture. The detail
- * has exactly one input, the question field it locks while reading, and `i`
- * cannot type into a read-only field, so the gesture is read before the
- * editable rule. Backspace is deliberately absent: one action gets one key,
- * and inside a locked field Backspace shows no effect that could explain
- * itself to the user.
+ * The detail has exactly one exit, Esc, and the view handles it before this
+ * function runs, so the map below only covers the record's own actions. The
+ * locked question field matches the editable rule: the user may be selecting
+ * the question to copy, so C, R, F, S, X, and A stay letters while it has
+ * focus. Backspace is deliberately absent: one action gets one key, and
+ * inside a locked field Backspace shows no effect that could explain itself
+ * to the user.
  *
- * The other letters stay letters while that field has focus, because the user
- * may be selecting the question to copy. A held key is dropped: returning to
- * the list focuses the input, and a repeat must not fire the action twice.
- * Composing keys and modifier chords belong to the browser and the input
- * method.
+ * A held key is dropped: leaving the detail focuses the input, and a repeat
+ * must not fire an action twice. Composing keys and modifier chords belong to
+ * the browser and the input method.
  *
  * @param event - a keydown event shape (`key`, `repeat`, `isComposing`,
  *   `keyCode`, and the three modifier flags).
  * @param state - what the current view and record allow. Every flag is read
  *   here so the caller keeps the store and the record as the single source of
  *   truth.
- * @returns {"back"|"stop"|"copy"|"regenerate"|"fork"|"followUp"|"reset"|null}
+ * @returns {"stop"|"copy"|"regenerate"|"fork"|"followUp"|"reset"|null}
  */
 export function detailKeyAction(event, state) {
   if (event === null || typeof event !== "object") return null;
@@ -258,9 +256,7 @@ export function detailKeyAction(event, state) {
   }
   if (typeof event.key !== "string") return null;
   const key = event.key.toLowerCase();
-  // The locked question field matches the editable rule, and `i` still has to
-  // work there; every other letter keeps that field as a text surface.
-  if (key === "i") return state.hasBack === true ? "back" : null;
+  // The locked question field is a text surface for every action key.
   if (state.isEditable === true) return null;
   if (key === "s") return state.isRunning === true ? "stop" : null;
   if (key === "c") return state.canCopy === true ? "copy" : null;
@@ -355,10 +351,10 @@ export function createAskUi({ setTimer = setTimeout, clearTimer = clearTimeout }
 /**
  * Build the detail's actions for one mount.
  *
- * `back` is supplied by the view because the detail id belongs to the view;
- * every other action takes the record the caller is looking at. Copy feedback
- * goes through the mount ui store, so the button label and the key handler see
- * one state. A fork failure keeps the panel open and is reported in place: the
+ * Every action takes the record the caller is looking at; the detail's exit is
+ * the view's own Esc handler, so no action closes it. Copy feedback goes
+ * through the mount ui store, so the button label and the key handler see one
+ * state. A fork failure keeps the panel open and is reported in place: the
  * store failure names the fork, while a refused navigation keeps the same
  * "could not open that session" text the session list uses.
  */
@@ -367,7 +363,6 @@ export function createAskActions({
   store,
   ui,
   panel,
-  back,
   followUp = () => {},
   reseed = () => {},
 }) {
@@ -498,7 +493,7 @@ export function createAskActions({
     followUp(record);
   }
 
-  return { back, copy, stop, regenerate, fork, followUp: startFollowUp, reset };
+  return { copy, stop, regenerate, fork, followUp: startFollowUp, reset };
 }
 
 /**
@@ -535,7 +530,11 @@ export function createAskView({ api, store, ui, actions }) {
   /**
    * Leave the detail, or cancel the follow-up that is being typed.
    *
-   * A follow-up is a mode of the same detail: leaving it restores the locked
+   * The detail is left through Esc only. The record keeps the question, so the
+   * input goes back to the trigger the user typed: leaving the old text behind
+   * would put an ask row for a question that was already sent above the list.
+   * The row of the record just left stays selected so Enter reopens it. A
+   * follow-up is a mode of the same detail: leaving it restores the locked
    * question rather than dropping the reader back into the list, so the answer
    * they were reading stays on screen.
    */
@@ -557,7 +556,13 @@ export function createAskView({ api, store, ui, actions }) {
       panel.notify();
       return;
     }
+    const id = detailId;
     detailId = null;
+    if (id === null) {
+      panel.notify();
+      return;
+    }
+    panel.setQuery(queryFor("", panel), { selectedKey: `a:h:${id}` });
     panel.notify();
   }
 
@@ -690,25 +695,25 @@ export function createAskView({ api, store, ui, actions }) {
       inputLocked: !isFollowUp,
       hints: [],
       count: "",
-      // The shell calls this when the locked question box is clicked, so the
-      // pointer gesture and `i` leave the detail through the same door. The
-      // view owns `detailId`, which is why the shell cannot do it alone.
-      back: (target) => back(target),
+      // No `back` field on purpose: the shell offers a click on a locked input
+      // to content views that declare one, and this detail has exactly one
+      // exit, Esc.
       keydown(event, context) {
         // Read the record again instead of trusting the render: a late chunk
         // may have changed what the record allows since the view was built.
         const live = store.find(id) ?? record;
         const native = event.nativeEvent ?? event;
         // Escape goes up one level: a follow-up returns to the locked
-        // question, a detail returns to the list, and the list closes the
-        // panel through the shell's unhandled path.
+        // question, a detail clears back to the trigger and returns to the
+        // list, and the list closes the panel through the shell's unhandled
+        // path.
         if (native.key === "Escape") {
           back(context);
           return true;
         }
         // While the follow-up input is editable every letter belongs to the
-        // question, including `i` and `a`; only Enter submits. The mode is read
-        // from the mutable field so a stale render cannot append twice.
+        // question, including `a`; only Enter submits. The mode is read from
+        // the mutable field so a stale render cannot append twice.
         if (followUpId === id) {
           if (native.key !== "Enter") return false;
           if (native.isComposing === true || native.keyCode === 229) return false;
@@ -739,7 +744,6 @@ export function createAskView({ api, store, ui, actions }) {
           return true;
         }
         const action = detailKeyAction(native, {
-          hasBack: true,
           isEditable: isEditableTarget(event.target),
           isRunning: isRunning(live),
           canCopy: canCopy(live),
@@ -750,8 +754,7 @@ export function createAskView({ api, store, ui, actions }) {
           isForking: ui.getSnapshot().forking,
         });
         if (action === null) return false;
-        if (action === "back") back(context);
-        else if (action === "stop") actions.stop(live);
+        if (action === "stop") actions.stop(live);
         else if (action === "copy") void actions.copy(live);
         else if (action === "regenerate") actions.regenerate(live);
         else if (action === "reset") void actions.reset(live);
@@ -834,8 +837,13 @@ export function createAskView({ api, store, ui, actions }) {
       running > 0 && text === "" ? api.t("askRunningNote", { count: running }) : null;
 
     const hints = [];
-    if (text !== "") hints.push({ keys: ["Enter"], label: api.t("hintAskSend") });
-    else if (entries.length > 0) hints.push({ keys: ["Enter"], label: api.t("hintAskView") });
+    // One word for Enter in every side-question state: it sends the ask row,
+    // opens a history row, or sends the follow-up. The hint only appears when
+    // a row can actually run, so a query typed without a session or one
+    // blocked by the cap promises nothing.
+    if (rows.some((row) => typeof row.run === "function")) {
+      hints.push({ keys: ["Enter"], label: api.t("hintAskConfirm") });
+    }
     hints.push({ keys: ["Esc"], label: api.t("hintClose") });
 
     return {
@@ -852,7 +860,6 @@ export function createAskView({ api, store, ui, actions }) {
 
   return {
     view,
-    back,
     followUp,
     reseed,
     getDetailId: () => detailId,

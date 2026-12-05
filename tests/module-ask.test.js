@@ -27,10 +27,10 @@ const t = (key, vars) => {
 /** A keydown shape carrying only the fields the helper reads. */
 function press(overrides = {}) {
   return {
-    key: "i",
+    key: "q",
     repeat: false,
     isComposing: false,
-    keyCode: 73,
+    keyCode: 81,
     metaKey: false,
     ctrlKey: false,
     altKey: false,
@@ -41,7 +41,6 @@ function press(overrides = {}) {
 /** Everything a finished record allows; individual tests take one away. */
 function keyState(overrides = {}) {
   return {
-    hasBack: true,
     isEditable: false,
     isRunning: false,
     canCopy: true,
@@ -198,7 +197,6 @@ function actionSpy() {
   const calls = [];
   return {
     calls,
-    back: () => calls.push("back"),
     copy: (item) => calls.push(`copy:${item.id}`),
     stop: (item) => calls.push(`stop:${item.id}`),
     regenerate: (item) => calls.push(`regenerate:${item.id}`),
@@ -233,16 +231,17 @@ function askViewOf({ store = fakeStore(), ui = createAskUi(fakeTimer()), actions
   return { store, ui, actions, view: createAskView({ api: { t }, store, ui, actions }) };
 }
 
-// Side-question records keep one action per key, and the locked input keeps
-// every letter except i as text.
+/**
+ * The letter actions keep their eligibility rules. Esc is the only exit and
+ * never reaches this map, and `i` is no longer an action.
+ */
 
-test("i returns to the input from anywhere in the detail", () => {
-  assert.equal(detailKeyAction(press(), keyState()), "back");
-  assert.equal(detailKeyAction(press({ key: "I" }), keyState()), "back");
-  // The locked question field is not a text surface for this key.
-  assert.equal(detailKeyAction(press(), keyState({ isEditable: true })), "back");
-  // A view with no back action leaves the key to the browser.
-  assert.equal(detailKeyAction(press(), keyState({ hasBack: false })), null);
+test("i is no longer a detail action", () => {
+  assert.equal(detailKeyAction(press({ key: "i" }), keyState()), null);
+  assert.equal(detailKeyAction(press({ key: "I" }), keyState()), null);
+  // The locked question field is a text surface too, but there is no action
+  // to suppress there for this key.
+  assert.equal(detailKeyAction(press({ key: "i" }), keyState({ isEditable: true })), null);
 });
 
 test("Backspace is no longer a back key", () => {
@@ -265,9 +264,9 @@ test("the letter actions keep their eligibility rules", () => {
   assert.equal(detailKeyAction(press({ key: "a" }), keyState({ canFollowUp: false })), null);
 });
 
-test("the locked input keeps the other letters as letters", () => {
+test("the locked input keeps the action letters as letters", () => {
   const locked = keyState({ isEditable: true, isRunning: true });
-  for (const key of ["c", "r", "f", "s", "a", "x"]) {
+  for (const key of ["c", "r", "f", "s", "a", "x", "i"]) {
     assert.equal(detailKeyAction(press({ key }), locked), null);
   }
 });
@@ -318,11 +317,8 @@ test("without a current session there is nothing to ask", () => {
   const typed = view.view({ text: "hello" }, panel);
   assert.equal(typed.rows.length, 0);
   assert.equal(typed.emptyText, "askNoSession");
-  // The typed text still offers the send hint; there is simply no row to send.
-  assert.deepEqual(typed.hints, [
-    { keys: ["Enter"], label: "hintAskSend" },
-    { keys: ["Esc"], label: "hintClose" },
-  ]);
+  // With no row there is no Enter target, so only the close hint remains.
+  assert.deepEqual(typed.hints, [{ keys: ["Esc"], label: "hintClose" }]);
 });
 
 test("an empty list explains itself and counts the records", () => {
@@ -368,7 +364,7 @@ test("?text puts the ask row first and sends the whole text", () => {
   assert.equal(result.rows[0].title, "askRow:hello world");
   assert.equal(result.rows[0].action, undefined);
   assert.deepEqual(result.hints, [
-    { keys: ["Enter"], label: "hintAskSend" },
+    { keys: ["Enter"], label: "hintAskConfirm" },
     { keys: ["Esc"], label: "hintClose" },
   ]);
 
@@ -462,7 +458,7 @@ test("records list newest first, each with its state", () => {
   assert.equal(result.rows[1].badge, "askStatusAborted");
   assert.equal(result.count, "countAsk:2");
   assert.deepEqual(result.hints, [
-    { keys: ["Enter"], label: "hintAskView" },
+    { keys: ["Enter"], label: "hintAskConfirm" },
     { keys: ["Esc"], label: "hintClose" },
   ]);
 
@@ -495,9 +491,16 @@ test("the ask row is disabled and names the limit at the concurrency cap", () =>
   assert.equal(typed.rows[0].key, "a:q");
   assert.equal(typed.rows[0].run, undefined);
   assert.equal(typed.rows[0].meta[0].text, "askAtCap");
+
+  // Without a history row the cap row is the only one, and Enter has nothing
+  // to confirm, so the hint does not promise an action.
+  const cappedEmpty = askViewOf({ store: fakeStore([], { canAsk: false }) }).view;
+  assert.deepEqual(cappedEmpty.view({ text: "new" }, panelOf()).hints, [
+    { keys: ["Esc"], label: "hintClose" },
+  ]);
 });
 
-test("a history row opens the detail, and back restores the list", () => {
+test("a history row opens the detail, and Esc returns to the record", () => {
   const store = fakeStore([record("r1", { question: "why?" })]);
   const { view } = askViewOf({ store });
   const panel = panelOf();
@@ -512,38 +515,39 @@ test("a history row opens the detail, and back restores the list", () => {
   assert.deepEqual(detail.content, { kind: "ask", props: { id: "r1", followUp: false } });
   assert.deepEqual(detail.footer, { kind: "ask", props: { id: "r1", followUp: false } });
   assert.equal(detail.inputLocked, true);
-  assert.equal(typeof detail.back, "function");
+  // Esc is the only exit; the detail no longer declares the click hook.
+  assert.equal(detail.back, undefined);
   assert.deepEqual(detail.rows, []);
   assert.deepEqual(detail.hints, []);
   assert.equal(detail.count, "");
   assert.equal(detail.placeholder, "placeholderAsk");
 
-  assert.equal(detail.keydown(press({ key: "i" }), panel), true);
-  const back = view.view({ text: "why?" }, panel);
+  assert.equal(detail.keydown(press({ key: "Escape", keyCode: 27 }), panel), true);
+  // The question is already in the record, so the input drops back to the
+  // trigger alone and the record stays selected for the next Enter.
+  assert.deepEqual(panel.queries.at(-1), "?");
+  assert.deepEqual(panel.queryOptions.at(-1), { selectedKey: "a:h:r1" });
+  const back = view.view({ text: "" }, panel);
   assert.equal(back.content, undefined);
   assert.equal(back.footer, undefined);
   // The view only sets the lock on the detail; the shell's validator fills the
   // list default.
   assert.equal(back.inputLocked, undefined);
-  assert.equal(back.rows[0].key, "a:q");
+  assert.equal(back.rows[0].key, "a:h:r1");
 });
 
-test("the detail exposes the same back action a click on the locked input uses", () => {
+test("the detail offers no click-to-leave hook", () => {
   const store = fakeStore([record("r1", { question: "why?" })]);
   const { view } = askViewOf({ store });
   const panel = panelOf();
   const list = view.view({ text: "why?" }, panel);
-  // Only a content view offers a way back; a plain list has nothing to leave.
+  // A plain list has nothing to leave, and the detail leaves only through Esc,
+  // so neither declares the shell's back hook.
   assert.equal(list.back, undefined);
 
   list.rows[1].run();
   const detail = view.view({ text: "why?" }, panel);
-  assert.equal(typeof detail.back, "function");
-  detail.back(panel);
-
-  const back = view.view({ text: "why?" }, panel);
-  assert.equal(back.content, undefined);
-  assert.equal(back.rows[0].key, "a:q");
+  assert.equal(detail.back, undefined);
 });
 
 test("opening a history row keeps the trigger the input carries", () => {
@@ -600,10 +604,10 @@ test("the detail keydown routes letters and reads the live record", () => {
   detail = doneView.view({ text: "" }, panelOf());
   assert.equal(detail.keydown(press({ key: "f" }), panelOf()), false);
 
-  // The locked input keeps C/R/F as letters.
+  // The locked input keeps C/R/F/S/I as letters.
   const editable = { isContentEditable: false, closest: () => ({}) };
   detail = doneView.view({ text: "" }, panelOf());
-  for (const key of ["c", "r", "f", "s"]) {
+  for (const key of ["c", "r", "f", "s", "i"]) {
     assert.equal(detail.keydown(press({ key, target: editable }), panelOf()), false);
   }
 });
@@ -667,27 +671,6 @@ test("a bare trigger in follow-up mode sends nothing", () => {
   assert.deepEqual(store.appended, []);
 });
 
-test("cancelling a follow-up keeps the detail and restores its question", () => {
-  const store = fakeStore([
-    record("r1", { question: "why?", answer: "because", status: "done" }),
-  ]);
-  const panel = panelOf({ query: "?why?" });
-  const { view } = askViewOf({ store });
-  view.view({ text: "" }, panel).rows[0].run();
-  view.followUp(store.find("r1"), panel);
-
-  panel.query = "?typing";
-  const following = view.view({ text: "" }, panel);
-  // Letters belong to the editable question, not to the detail shortcuts.
-  assert.equal(following.keydown(press({ key: "i" }), panel), false);
-
-  view.back(panel);
-  assert.deepEqual(panel.queries.at(-1), "?why?");
-  const detail = view.view({ text: "" }, panel);
-  assert.equal(detail.inputLocked, true);
-  assert.deepEqual(detail.content, { kind: "ask", props: { id: "r1", followUp: false } });
-});
-
 test("a thread is titled by its first question and timed by its current turn", () => {
   const store = fakeStore([
     record("r1", {
@@ -706,7 +689,7 @@ test("a thread is titled by its first question and timed by its current turn", (
   assert.equal(result.rows[0].meta[0].text, "time.justNow");
 });
 
-test("Escape goes up one level from the detail", () => {
+test("Escape leaves the detail with the bare trigger and the record selected", () => {
   const store = fakeStore([
     record("r1", { question: "why?", answer: "because", status: "done" }),
   ]);
@@ -717,9 +700,26 @@ test("Escape goes up one level from the detail", () => {
   const detail = view.view({ text: "" }, panel);
   assert.equal(detail.keydown(press({ key: "Escape", keyCode: 27 }), panel), true);
 
-  const list = view.view({ text: "why?" }, panel);
+  // The question stays in the record; the input only keeps the mode trigger,
+  // and the row the reader just left stays selected.
+  assert.deepEqual(panel.queries.at(-1), "?");
+  assert.deepEqual(panel.queryOptions.at(-1), { selectedKey: "a:h:r1" });
+  const list = view.view({ text: "" }, panel);
   assert.equal(list.content, undefined);
-  assert.equal(list.rows[0].key, "a:q");
+  assert.equal(list.rows[0].key, "a:h:r1");
+});
+
+test("leaving the detail keeps the trigger spelling the user typed", () => {
+  const store = fakeStore([record("r1", { question: "why" })]);
+  const { view } = askViewOf({ store });
+  const panel = panelOf({ query: "？hello" });
+  view.view({ text: "hello" }, panel).rows[1].run();
+  assert.deepEqual(panel.queries.at(-1), "？why");
+
+  const detail = view.view({ text: "why" }, panel);
+  assert.equal(detail.keydown(press({ key: "Escape", keyCode: 27 }), panel), true);
+  assert.deepEqual(panel.queries.at(-1), "？");
+  assert.deepEqual(panel.queryOptions.at(-1), { selectedKey: "a:h:r1" });
 });
 
 test("Escape cancels a follow-up and stays in the detail", () => {
@@ -733,6 +733,8 @@ test("Escape cancels a follow-up and stays in the detail", () => {
 
   panel.query = "?typing";
   const following = view.view({ text: "" }, panel);
+  // Letters belong to the editable question, not to the detail shortcuts.
+  assert.equal(following.keydown(press({ key: "i" }), panel), false);
   assert.equal(following.keydown(press({ key: "Escape", keyCode: 27 }), panel), true);
 
   assert.deepEqual(panel.queries.at(-1), "?why?");
@@ -868,7 +870,6 @@ test("copy writes the answer and reports it in the ui store", async () => {
       store: fakeStore(),
       ui,
       panel: panelOf(),
-      back() {},
     });
     await actions.copy(record("r1", { answer: "the answer" }));
     assert.deepEqual(writes, ["the answer"]);
@@ -896,7 +897,6 @@ test("a clipboard refusal becomes a visible failure, not a throw", async () => {
       store: fakeStore(),
       ui,
       panel: panelOf(),
-      back() {},
     });
     await actions.copy(record("r1", { answer: "text" }));
     assert.deepEqual(ui.getSnapshot(), { copied: false, copyFailed: true, forking: false });
@@ -922,7 +922,6 @@ test("copying an empty answer touches neither the clipboard nor the ui", async (
       store: fakeStore(),
       ui,
       panel: panelOf(),
-      back() {},
     });
     await actions.copy(record("r1", { answer: "" }));
     assert.equal(writes, 0);
@@ -940,7 +939,6 @@ test("stop and regenerate name the record they act on", () => {
     store,
     ui: createAskUi(fakeTimer()),
     panel: panelOf(),
-    back() {},
   });
   actions.stop(record("r1"));
   actions.regenerate(record("r2"));
@@ -959,7 +957,6 @@ test("regenerating reseeds the locked question after a thread reset", async () =
     store,
     ui: createAskUi(fakeTimer()),
     panel,
-    back() {},
     reseed: (latest, target) => reseeds.push({ question: latest.question, target }),
   });
   await actions.regenerate(record("r1"));
@@ -980,7 +977,6 @@ test("resetting a thread reseeds the first question", async () => {
     store,
     ui: createAskUi(fakeTimer()),
     panel,
-    back() {},
     reseed: (latest, target) => reseeds.push({ question: latest.question, target }),
   });
   await actions.reset(record("r1", { history }));
@@ -1008,7 +1004,6 @@ test("fork opens the child session and closes without restoring focus", async ()
     store: { fork: async () => "child-1" },
     ui,
     panel,
-    back() {},
   });
 
   await actions.fork(record("r1", { answer: "text" }));
@@ -1032,7 +1027,6 @@ test("a failed fork keeps the panel open and reports the fork", async () => {
     },
     ui,
     panel,
-    back() {},
   });
 
   try {
@@ -1061,7 +1055,6 @@ test("a refused navigation keeps the panel open with the open error", async () =
     store: { fork: async () => "child-1" },
     ui: createAskUi(fakeTimer()),
     panel,
-    back() {},
   });
 
   await actions.fork(record("r1", { answer: "text" }));
@@ -1084,7 +1077,6 @@ test("a fork already in flight does not ask the host twice", async () => {
     },
     ui,
     panel,
-    back() {},
   });
 
   await actions.fork(record("r1", { answer: "text" }));
@@ -1157,7 +1149,6 @@ test("regenerating reads the pending card again", () => {
     store,
     ui: createAskUi(fakeTimer()),
     panel: panelOf({ pending: { kind: "approval", toolName: "Bash", reason: "because" } }),
-    back() {},
   });
 
   actions.regenerate(record("r1"));

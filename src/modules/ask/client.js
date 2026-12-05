@@ -88,7 +88,6 @@ export default defineModule("ask", (api) => {
         store,
         ui,
         panel,
-        back: (target) => view.back(target),
         // The view owns the follow-up mode: it has the detail id and the panel's
         // query, so the action only asks it to enter that mode.
         followUp: (record) => view.followUp(record, panel),

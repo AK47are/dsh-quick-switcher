@@ -1,6 +1,6 @@
 English | [中文](https://github.com/AK47are/dsh-quick-switcher/blob/main/README.md)
 
-Quick switcher turns one input box into the search surface for the whole DSH session: jump between sessions and workspaces, open or create a workspace from a directory path, run any application command, refill the prompt box from your history, open a main panel, preview workspace files, recover archived sessions, and ask a side question that never enters the main conversation. It is keyboard first, and every mode can be switched off in Settings.
+Quick switcher turns one input box into the search surface for the whole DSH session: jump between sessions and workspaces, open or create a workspace from a directory path, run any application command, refill the prompt box from your history, open a main panel, preview workspace files, recover archived sessions, and ask a side question that stays out of the main conversation and keeps running, with follow-ups, in the host. It is keyboard first, and every mode can be switched off in Settings.
 
 ![The command mode over a session page](https://raw.githubusercontent.com/AK47are/dsh-quick-switcher/main/.agents/docs/assets/overview.png)
 
@@ -50,7 +50,7 @@ The repository also publishes its own market index:
 
 ## Use
 
-Press Ctrl+Shift+K (⇧⌘K on macOS) to open the panel, type to filter, move with the arrow keys, Enter opens the selection and Esc closes. The shortcut can be changed in Edit shortcuts under "Open quick switcher".
+Press Ctrl+Shift+K to open the panel, or ⇧⌘K on macOS; Linux Web has no default key, so bind one of the combinations DSH allows in Edit shortcuts. Type to filter, move with the arrow keys, Enter opens the selection and Esc closes. The shortcut can be changed in Edit shortcuts under "Open quick switcher".
 
 - The input wraps as it grows, up to about five lines; Enter still runs the highlighted row, and a multi-line paste becomes one line
 - The first row is always the previous session, so Enter right after opening jumps back
@@ -62,6 +62,7 @@ Press Ctrl+Shift+K (⇧⌘K on macOS) to open the panel, type to filter, move wi
 - Footer keycaps follow the platform: ⌃, ⌥, ⇧ and ⌘ on macOS, Ctrl, Alt, Shift and Meta on Windows and Linux, with + between keys only on Windows; prose still writes Shift+Enter
 - Every mode with an entry command registers "Quick switcher: <mode>", unbound by default
 - "Quick switcher: Workspaces" opens the current workspace's scope directly; the switch in Workspaces settings sends it back to the workspace list
+- In the file mode, Enter previews the file in the right Sidebar and gives it focus, Shift+Enter previews and returns focus to the input, and Alt+I toggles git-ignored files
 - Settings can switch each mode on or off, and choose the mode a plain open lands on
 
 ![The module switches in Settings](https://raw.githubusercontent.com/AK47are/dsh-quick-switcher/main/.agents/docs/assets/settings-modules.png)
@@ -80,7 +81,7 @@ Type `?` or `？` and the question, then press Enter. The answer streams into th
 - Closing the panel or the browser window leaves generation running in the host; when you come back the record is in the `?` list with the full answer, and a still-running one reattaches and keeps streaming
 - Refreshing only drops the page connection; the host task continues and the list fills in from the host
 - `X` re-asks the latest question and keeps the earlier turns; `R` re-asks from the first question and clears the earlier turns. On a single-turn record both re-ask the only question, except `R` reads the main session again. Both read the model, level and attachment switch from the current settings and the pending card currently on screen
-- At most 3 side questions run per session and 10 globally; the ask row greys out at the cap, a follow-up names the cap, and both caps are editable in Settings
+- At most 3 side questions run per session and 10 globally; the ask row cannot run at the cap and shows the cap hint, a follow-up names the cap, and both caps are editable in Settings
 - Record storage in Settings defaults to 1 MB and lives under `dsh-quick-switcher/ask-records` in the local DSH data directory, with the browser keeping only a cache; the readout and clearing act on the host files, and clearing takes two clicks
 - In the detail view, `i` or a click on the locked question box returns to the list, `Esc` goes up one level (follow-up to detail, detail to list, list to close), `A` follows up, `C` copies, `X` re-asks the latest question, `R` re-asks from the first question, `F` forks and `S` stops. The footer keeps the fixed A, C, X, R, F, I order; without an answer A and C are greyed out and F is absent, so X stays third
 
@@ -98,6 +99,8 @@ Apart from the model request a side question makes, the plugin sends nothing.
 ## Limits
 
 - DSH Web only; there is no TUI surface
+- Linux Web has no default shortcut; DSH 0.2.2-rc.1 only allows `Ctrl+/`, `Ctrl+Shift+,` and `Ctrl+Shift+.`, so pick one of them in Edit shortcuts
+- Upgrading from 1.6.0 needs the `=` mode's shortcut rebound, and old side-question records are not guaranteed to migrate
 - Side question needs a configured model provider
 - Several features read DSH internals, so a DSH release that renames them can break a mode until it is updated
 - Archived sessions never appear in the default and workspace lists, only in the `~` archive mode; blank drafts and subagent sessions never appear in any list; and browser-local state does not follow you to another browser

@@ -4,7 +4,7 @@
   "private": false,
   "type": "module",
   "main": "./host.js",
-  "description": "One search surface for DeepSeek Harness Web: switch sessions, browse workspaces, open or create a workspace from a directory path, run commands, refill input history, jump to main panels, open workspace files, recover archived sessions, and ask a side question that never enters the main conversation.",
+  "description": "One search surface for DeepSeek Harness Web: switch sessions, browse workspaces, open or create a workspace from a directory path, run commands, refill input history, jump to main panels, preview workspace files, recover archived sessions, and ask or follow up on a side question that keeps running in the background.",
   "license": "MIT",
   "author": "AK47are <54732151+AK47are@users.noreply.github.com>",
   "repository": {
@@ -21,6 +21,9 @@
     "deepseek",
     "plugin",
     "quick-switcher",
+    "workspace",
+    "side-question",
+    "file-search",
     "command-palette",
     "search",
     "session"

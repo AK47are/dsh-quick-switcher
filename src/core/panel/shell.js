@@ -188,7 +188,12 @@ export function SwitcherShell({
   mountedRef.current = mounted;
   React.useEffect(() => () => mounted.dispose(), [mounted]);
 
-  const resolved = mounted.resolve(query);
+  const lastGeneration = React.useRef(generation);
+  // A command that reseeds an open panel changes `generation` before `query`
+  // catches up. Resolve the new seed on that render so a matcher cannot see the
+  // stale query and clear the state the seed just pinned.
+  const queryForResolve = lastGeneration.current === generation ? query : seed;
+  const resolved = mounted.resolve(queryForResolve);
   const view = resolved.view;
   const rows = view.rows;
   // The default view is also the fallback when every matcher declined. Two
@@ -208,6 +213,10 @@ export function SwitcherShell({
   }
   const contentShown = view.content !== null;
   const locked = view.inputLocked === true;
+  // A content view with an editable input (the follow-up question) is still a
+  // plain text field: the listbox is replaced by the view, so neither the role
+  // nor aria-controls may point at a list that is not rendered.
+  const inputIsCombobox = !locked && !contentShown;
   const contentLookup = contentShown ? mounted.contentFor(view.content.kind) : null;
   const Content = contentLookup?.renderer.content ?? null;
   const footerLookup =
@@ -305,7 +314,6 @@ export function SwitcherShell({
   // A command fired while the panel is open reseeds the query in place, so
   // switching to history does not close and remount the surface the user is
   // already reading. The caret lands after the seeded prefix.
-  const lastGeneration = React.useRef(generation);
   React.useEffect(() => {
     if (lastGeneration.current === generation) return;
     lastGeneration.current = generation;
@@ -650,11 +658,11 @@ export function SwitcherShell({
         // A locked input is a plain text field: it controls no list, and
         // claiming to be a combobox would promise arrow-key options that are
         // not there while the detail is open.
-        role: locked ? "textbox" : "combobox",
-        "aria-expanded": locked ? undefined : "true",
-        "aria-controls": locked ? undefined : listId,
-        "aria-activedescendant": locked ? undefined : activeId,
-        "aria-autocomplete": locked ? undefined : "list",
+        role: inputIsCombobox ? "combobox" : "textbox",
+        "aria-expanded": inputIsCombobox ? "true" : undefined,
+        "aria-controls": inputIsCombobox ? listId : undefined,
+        "aria-activedescendant": inputIsCombobox ? activeId : undefined,
+        "aria-autocomplete": inputIsCombobox ? "list" : undefined,
         readOnly: locked,
         autoComplete: "off",
         spellCheck: false,

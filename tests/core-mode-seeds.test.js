@@ -18,10 +18,17 @@ test("only enabled modules with a non-empty entry seed are listed", () => {
   );
 });
 
-test("duplicate seeds collapse and registry order is kept", () => {
+test("duplicate seeds collapse and the display order is fixed", () => {
   assert.deepEqual(
     modeSeedsOf([moduleOf("b", "!"), moduleOf("a", "+"), moduleOf("c", "!")]),
-    ["!", "+"],
+    ["+", "!"],
+  );
+});
+
+test("unknown seeds keep registry order after the built-in ones", () => {
+  assert.deepEqual(
+    modeSeedsOf([moduleOf("x", "*"), moduleOf("b", "!"), moduleOf("y", "%")]),
+    ["!", "*", "%"],
   );
 });
 

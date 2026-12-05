@@ -289,7 +289,7 @@ export function suffixMatcher(suffix, options) {
  * @property {Record<string, unknown>} services
  * @property {(name: string) => unknown} get
  * @property {(options?: { restoreFocus?: boolean }) => void} close
- * @property {(query: string, options?: { selectedKey?: string }) => void} setQuery
+ * @property {(query: string, options?: { selectedKey?: string, caret?: "end" }) => void} setQuery
  * @property {() => void} focusInput
  * @property {() => void} notify
  * @property {(text: string|null) => void} setNotice
@@ -314,7 +314,7 @@ export function suffixMatcher(suffix, options) {
  * @property {PanelRow[]} rows
  * @property {string|null} [emptyText]
  * @property {string|null} [note]
- * @property {Array<{ keys: string[], label: string }>} [hints]
+ * @property {Array<{ keys: string[], label: string }>} [hints] Footer hints; each key may name one key or a chord such as Shift+Enter, and the shell lays the platform keycaps out from it
  * @property {string} [count]
  * @property {() => void} [load]
  * @property {ContentDescriptor} [content]

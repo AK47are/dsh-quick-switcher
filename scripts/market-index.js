@@ -4,7 +4,7 @@
  * document with the same package DSH itself uses before writing it. */
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { execSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseMarketIndex } from "@deepseek-ai/dsh-plugin-market-index";
@@ -112,6 +112,33 @@ function sortVersions(index) {
   return index;
 }
 
+function assertGitPin(version) {
+  const source = version?.source;
+  if (source?.type !== "git") return;
+  const commit = source.commit;
+  if (typeof commit !== "string" || !/^[0-9a-f]{40}$/iu.test(commit)) {
+    throw new Error(`market/index.json has an invalid git pin for ${version.version}`);
+  }
+  try {
+    execFileSync("git", ["cat-file", "-e", `${commit}^{commit}`], {
+      cwd: root,
+      stdio: "ignore",
+    });
+  } catch {
+    throw new Error(`market/index.json pins ${version.version} to unknown commit ${commit}`);
+  }
+  try {
+    execFileSync("git", ["merge-base", "--is-ancestor", commit, "HEAD"], {
+      cwd: root,
+      stdio: "ignore",
+    });
+  } catch {
+    throw new Error(
+      `market/index.json pins ${version.version} to a commit that is not an ancestor of HEAD`,
+    );
+  }
+}
+
 function check(index) {
   const parsed = parseMarketIndex(index, indexUrl);
   const entry = parsed.plugins.find((candidate) => candidate.name === pkg.name);
@@ -122,6 +149,7 @@ function check(index) {
   if (version === undefined) {
     throw new Error(`market/index.json is missing ${pkg.version}; run npm run market`);
   }
+  assertGitPin(version);
   return parsed;
 }
 

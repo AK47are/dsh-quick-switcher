@@ -1,6 +1,7 @@
 /* Build the two runtime entries as self-contained files: client.js for DSH's
  * browser module loader and host.js for the host half. The npm package ships
- * only these artifacts plus module.js, so neither entry may import src/. */
+ * these artifacts plus module.js, cordis.patch.yml, the locale files, the icon
+ * and market/index.json, so neither entry may import src/. */
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";

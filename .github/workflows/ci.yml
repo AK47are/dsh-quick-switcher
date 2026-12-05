@@ -1,5 +1,6 @@
-# The bundle targets DSH Web on Windows and macOS, so the suite runs on both
-# GitHub-hosted platforms and on the two Node lines the engines field allows.
+# The bundle targets DSH Web on Windows and macOS. The suite runs on Ubuntu
+# (the POSIX path grammar) and Windows, on the two Node lines CI supports;
+# macOS keycap behavior is unit-tested with explicit platform values.
 # npm ci runs the prepare script, which builds client.js; a broken build fails
 # here before any test runs, so there is no separate build step to report.
 name: CI
@@ -27,12 +28,19 @@ jobs:
         node: [22, 24]
     steps:
       - uses: actions/checkout@v5
+        with:
+          # market:check verifies that a pinned git source is an ancestor of HEAD,
+          # so the checkout needs the history, not just the tip.
+          fetch-depth: 0
       - uses: actions/setup-node@v5
         with:
           node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci
       - run: npm test
+      # The source tests import src; this loads the shipped client artifact with
+      # the module loader and React stubbed, so a broken bundle fails here.
+      - run: npm run check:client
       # Packs, extracts and imports the host entry: a checkout has src/, the
       # published tarball must not need it.
       - run: npm run pack:check

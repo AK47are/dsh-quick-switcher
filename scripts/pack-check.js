@@ -25,6 +25,12 @@ try {
     "module.js",
     "LICENSE",
     "market/index.json",
+    "cordis.patch.yml",
+    "icon.svg",
+    "locale/zh.json",
+    "locale/en.json",
+    "README.md",
+    "README.en.md",
   ];
   for (const name of required) {
     readFileSync(join(temp, "package", name));

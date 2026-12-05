@@ -29,12 +29,13 @@
     "session"
   ],
   "engines": {
-    "node": ">=20",
+    "node": ">=22",
     "dsh": ">=0.2.2-0"
   },
   "scripts": {
     "build": "node scripts/build.js",
     "check": "node scripts/build.js --check",
+    "check:client": "node scripts/check-client-bundle.js",
     "prepare": "node scripts/build.js",
     "test": "node --test",
     "pack:check": "node scripts/pack-check.js",

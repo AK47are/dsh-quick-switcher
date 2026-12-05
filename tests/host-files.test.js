@@ -24,6 +24,11 @@ const HAS_GIT = gitAvailable();
 
 function createRoutes({ cwd, hasAgent = true } = {}) {
   const routes = new Map();
+  const workingDirectory = {
+    async ensure() {
+      return cwd;
+    },
+  };
   const api = {
     id: "files",
     webServer: {
@@ -37,11 +42,8 @@ function createRoutes({ cwd, hasAgent = true } = {}) {
     },
     llm: {},
     sessionController: {},
-    workingDirectory: {
-      async ensure() {
-        return cwd;
-      },
-    },
+    get: (name) => (name === "workingDirectory" ? workingDirectory : undefined),
+    workingDirectory,
     on: () => () => {},
     effect: (callback) => {
       const dispose = callback();
@@ -140,13 +142,29 @@ test("a workspace without a repository reports no-git", { skip: !HAS_GIT }, asyn
 test("a path outside the workspace is rejected before git runs", { skip: !HAS_GIT }, async () => {
   await withRepo(async (root) => {
     const routes = createRoutes({ cwd: root });
-    for (const path of ["../escape.js", "/abs/path.js", "C:/abs/path.js", "a/../../b.js"]) {
+    const paths = ["../escape.js", "/abs/path.js", "a/../../b.js"];
+    if (process.platform === "win32") paths.push("C:/abs/path.js");
+    for (const path of paths) {
       const { response, body } = await send(routes.get(IGNORED_PATH), {
         body: { sessionId: SESSION, paths: [path] },
       });
       assert.equal(response.status, 400);
       assert.equal(body.code, "invalid");
     }
+  });
+});
+
+test("absolute and .. candidates inside the workspace are accepted", { skip: !HAS_GIT }, async () => {
+  await withRepo(async (root) => {
+    const routes = createRoutes({ cwd: root });
+    const { response, body } = await send(routes.get(IGNORED_PATH), {
+      body: {
+        sessionId: SESSION,
+        paths: [join(root, "notes.txt"), "src/../notes.txt"],
+      },
+    });
+    assert.equal(response.status, 200);
+    assert.equal(body.ok, true);
   });
 });
 

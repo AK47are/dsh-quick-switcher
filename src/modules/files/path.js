@@ -71,15 +71,21 @@ function encodeSegment(segment) {
  *
  * The Session id is the read authority: the preview resolves the workspace
  * relative path against that Session's working directory, so the panel never
- * needs the absolute path. Leading "./" prefixes and empty segments are
- * dropped to match the address grammar the preview parses.
+ * needs the absolute path. A POSIX absolute path keeps its leading empty
+ * segments, because the address grammar reads them back as absolute; repeated
+ * separators inside the path are still dropped. Leading "./" prefixes go too.
  */
 export function fileAddress(sessionId, path) {
   const normalized = String(path ?? "")
     .replace(/\\/g, "/")
     .replace(/^(?:\.\/)+/, "");
-  const segments = normalized.split("/").filter((segment) => segment !== "");
-  return `dsh-resource://file/session/${encodeSegment(String(sessionId))}/${segments
+  const leadingSlashes = normalized.match(/^\/+/u)?.[0].length ?? 0;
+  const segments = normalized
+    .slice(leadingSlashes)
+    .split("/")
+    .filter((segment) => segment !== "");
+  const prefix = "/".repeat(leadingSlashes);
+  return `dsh-resource://file/session/${encodeSegment(String(sessionId))}/${prefix}${segments
     .map(encodeSegment)
     .join("/")}`;
 }

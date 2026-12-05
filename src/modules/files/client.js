@@ -239,18 +239,29 @@ export default defineModule("files", (api) => {
                 return;
               }
               const items = Array.isArray(result.items) ? result.items : [];
-              if (showIgnored || items.length === 0) {
+              const files = items.filter((item) => item?.kind === "file");
+              if (showIgnored || files.length === 0) {
                 settle(key, { status: "ready", items, ignored: null, ignoreFailed: false });
                 return;
               }
-              const checked = await ignoredPaths(state.sessionId, items, controller.signal);
+              // Paint the rows first; the git check only removes rows, so the
+              // list can stay usable while the subprocess answers.
+              cache.set(key, { status: "ready", items, ignored: null, ignoreFailed: false });
+              trimCache(cache);
+              panel.notify();
+              const checked = await ignoredPaths(state.sessionId, files, controller.signal);
               if (controller.signal.aborted) return;
-              settle(key, {
-                status: "ready",
-                items,
-                ignored: checked.ok ? checked.ignored : null,
-                ignoreFailed: !checked.ok,
-              });
+              const entry = cache.get(key);
+              if (entry?.status === "ready") {
+                cache.set(key, {
+                  ...entry,
+                  ignored: checked.ok ? checked.ignored : null,
+                  ignoreFailed: !checked.ok,
+                });
+                trimCache(cache);
+                panel.notify();
+              }
+              if (pending !== null && pending.key === key) pending = null;
             })
             .catch((error) => {
               if (controller.signal.aborted) return;
@@ -360,7 +371,19 @@ export default defineModule("files", (api) => {
         // Only a settled check can hide rows: a failed one keeps every row so a
         // broken filter never looks like an empty result.
         const ignored = !showIgnored && entry?.ignored instanceof Set ? entry.ignored : null;
-        const files = items.filter((candidate) => candidate?.kind === "file");
+        const allFiles = items.filter((candidate) => candidate?.kind === "file");
+        // Inside a directory the Host also admits a row because the fragment
+        // appears in the directory name. The location is hidden for that query,
+        // so keep only files whose own name matches; otherwise a row would show
+        // up with nothing explaining why it matched.
+        const { directory: queryDirectory, fragment } = splitQuery(query);
+        const files =
+          queryDirectory !== "" && fragment !== ""
+            ? allFiles.filter(
+                (candidate) =>
+                  fuzzyMatch(splitFilePath(candidate?.path).name, fragment) !== null,
+              )
+            : allFiles;
         const visible =
           ignored === null
             ? files

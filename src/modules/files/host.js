@@ -11,6 +11,7 @@
  * the client must not hide rows on a broken answer.
  */
 import { spawn } from "node:child_process";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import { isSameOrigin, messageOf, readJsonBody, sendJson } from "../../core/host/http.js";
 import { defineHostModule } from "../../core/host/module.js";
 import { IGNORED_PATH, MAX_IGNORE_PATHS, MAX_PATH_CHARS } from "./shared.js";
@@ -27,20 +28,30 @@ function normalizePath(path) {
 }
 
 /**
- * A path that may be handed to git from the workspace root.
+ * Normalize one candidate against the session working directory.
  *
- * Absolute paths and `..` are rejected because the client only ever knows
- * workspace-relative candidates, and a route that accepts anything else would
- * let a page ask about paths outside the session.
+ * The Host search can return an absolute path or a path with `..` when the
+ * query itself used one, and both are still inside the workspace. Resolve the
+ * candidate first, reject anything that escapes the directory, then hand git
+ * the workspace-relative spelling it expects.
  */
-function isRelativeCandidate(path) {
+function workspaceRelative(cwd, path) {
   if (typeof path !== "string" || path === "" || path.length > MAX_PATH_CHARS) {
-    return false;
+    return null;
   }
-  if (path.includes("\u0000")) return false;
-  const normalized = normalizePath(path);
-  if (normalized.startsWith("/") || /^[A-Za-z]:\//u.test(normalized)) return false;
-  return !normalized.split("/").includes("..");
+  if (path.includes("\u0000")) return null;
+  const root = resolve(cwd);
+  const target = resolve(root, normalizePath(path));
+  const candidate = relative(root, target);
+  if (
+    candidate === "" ||
+    candidate === ".." ||
+    candidate.startsWith(`..${sep}`) ||
+    isAbsolute(candidate)
+  ) {
+    return null;
+  }
+  return normalizePath(candidate);
 }
 
 /**
@@ -51,8 +62,12 @@ function isRelativeCandidate(path) {
  * were asked about come back, so a future git that echoes extra context cannot
  * widen the answer.
  */
-function ignoredCandidates(cwd, paths) {
+function ignoredCandidates(cwd, paths, signal) {
   return new Promise((resolveAnswer) => {
+    if (signal?.aborted === true) {
+      resolveAnswer({ ok: false, code: "aborted", message: "the request closed" });
+      return;
+    }
     let child;
     try {
       child = spawn("git", ["check-ignore", "-z", "--stdin"], {
@@ -66,16 +81,23 @@ function ignoredCandidates(cwd, paths) {
     const output = [];
     const errors = [];
     let settled = false;
+    let onAbort = null;
     const finish = (value) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (onAbort !== null) signal?.removeEventListener?.("abort", onAbort);
       resolveAnswer(value);
     };
     const timer = setTimeout(() => {
       child.kill();
       finish({ ok: false, code: "timeout", message: "git did not answer in time" });
     }, GIT_TIMEOUT_MS);
+    onAbort = () => {
+      child.kill();
+      finish({ ok: false, code: "aborted", message: "the request closed" });
+    };
+    signal?.addEventListener?.("abort", onAbort, { once: true });
     child.on("error", (error) =>
       finish({ ok: false, code: "git-missing", message: messageOf(error) }),
     );
@@ -133,17 +155,6 @@ async function ignoredRoute(api, request, response) {
       message: "paths must be a non-empty array of workspace-relative paths",
     });
   }
-  const paths = [];
-  for (const path of rawPaths) {
-    if (!isRelativeCandidate(path)) {
-      return sendJson(response, 400, {
-        ok: false,
-        code: "invalid",
-        message: "paths must be workspace-relative",
-      });
-    }
-    paths.push(normalizePath(path));
-  }
 
   const agent =
     typeof api.agents?.get === "function" ? api.agents.get(sessionId) : undefined;
@@ -154,9 +165,18 @@ async function ignoredRoute(api, request, response) {
       message: "the session is not live",
     });
   }
+  const workingDirectory =
+    typeof api.get === "function" ? api.get("workingDirectory") : undefined;
+  if (workingDirectory === undefined || typeof workingDirectory.ensure !== "function") {
+    return sendJson(response, 200, {
+      ok: false,
+      code: "no-session",
+      message: "the working directory service is unavailable",
+    });
+  }
   let cwd;
   try {
-    cwd = await api.workingDirectory.ensure(agent);
+    cwd = await workingDirectory.ensure(agent);
   } catch (error) {
     return sendJson(response, 200, {
       ok: false,
@@ -164,7 +184,27 @@ async function ignoredRoute(api, request, response) {
       message: messageOf(error),
     });
   }
-  return sendJson(response, 200, await ignoredCandidates(cwd, paths));
+  const paths = [];
+  for (const path of rawPaths) {
+    const normalized = workspaceRelative(cwd, path);
+    if (normalized === null) {
+      return sendJson(response, 400, {
+        ok: false,
+        code: "invalid",
+        message: "paths must stay inside the workspace",
+      });
+    }
+    paths.push(normalized);
+  }
+
+  const controller = new AbortController();
+  const onClose = () => controller.abort();
+  request.on("close", onClose);
+  try {
+    return sendJson(response, 200, await ignoredCandidates(cwd, paths, controller.signal));
+  } finally {
+    request.off?.("close", onClose);
+  }
 }
 
 export default defineHostModule("files", (api) => ({

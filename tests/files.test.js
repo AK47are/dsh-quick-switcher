@@ -55,10 +55,18 @@ test("fileAddress keeps drive colons literal and drops leading ./", () => {
   );
 });
 
-test("fileAddress ignores empty segments", () => {
+test("fileAddress keeps absolute leading slashes and drops inner empties", () => {
   assert.equal(
     fileAddress("s1", "//src//a.ts"),
-    "dsh-resource://file/session/s1/src/a.ts",
+    "dsh-resource://file/session/s1///src/a.ts",
+  );
+  assert.equal(
+    fileAddress("s1", "/home/me/a.ts"),
+    "dsh-resource://file/session/s1//home/me/a.ts",
+  );
+  assert.equal(
+    fileAddress("s1", "//server/share/a.ts"),
+    "dsh-resource://file/session/s1///server/share/a.ts",
   );
 });
 

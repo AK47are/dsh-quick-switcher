@@ -31,10 +31,17 @@ const WINDOWS_ROOTED = /^[\\/]/u;
  * separate grammar.
  */
 export function parseCreateQuery(text, options = {}) {
-  const raw = typeof text === "string" ? text : "";
   const startDir =
     typeof options.startDir === "string" && options.startDir !== "" ? options.startDir : null;
   const style = options.style === "win32" ? "win32" : "posix";
+  let raw = typeof text === "string" ? text.trim() : "";
+  // Windows "Copy as path" wraps the path in double quotes. Strip one pair only
+  // when the inside is a real absolute path, so a POSIX file name that happens
+  // to start and end with a quote is not silently rewritten.
+  if (raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"')) {
+    const unquoted = raw.slice(1, -1).trim();
+    if (isAbsolutePath(unquoted, style)) raw = unquoted;
+  }
 
   if (raw === "") {
     if (startDir === null) return { kind: "none", reason: "missing-start" };

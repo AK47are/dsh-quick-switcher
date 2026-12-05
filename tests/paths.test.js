@@ -31,6 +31,7 @@ test("absolute paths follow their grammar", () => {
 
 test("roots keep one spelling and no extra separator", () => {
   assert.equal(stripTrailingSeparators("C:\\"), "C:\\");
+  assert.equal(stripTrailingSeparators("C:\\\\"), "C:\\");
   assert.equal(stripTrailingSeparators("C:"), "C:\\");
   assert.equal(stripTrailingSeparators("C:\\Users\\"), "C:\\Users");
   assert.equal(stripTrailingSeparators("\\\\server\\share\\"), "\\\\server\\share");

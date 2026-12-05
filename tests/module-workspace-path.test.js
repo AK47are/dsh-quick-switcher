@@ -164,6 +164,16 @@ test("a typed path splits into the directory to list and the segment to filter",
   });
 });
 
+test("a quoted or padded path is normalized before parsing", () => {
+  const win = { startDir: "C:\\Users\\ASUS1", style: WIN };
+  assert.equal(parseCreateQuery('  "C:\\Users"  ', win).directory, "C:\\");
+  assert.equal(parseCreateQuery('"C:\\Users"', win).fragment, "Users");
+  assert.equal(parseCreateQuery("  C:\\Users  ", win).directory, "C:\\");
+  // A POSIX name that merely starts and ends with a quote stays literal.
+  const posix = { startDir: "/home/user", style: POSIX };
+  assert.equal(parseCreateQuery('"workspace"', posix).fragment, '"workspace"');
+});
+
 test("a seeded directory lists its subdirectories and keeps a commit target", async () => {
   const transport = createTransport({
     list: (target) =>
@@ -283,8 +293,8 @@ test("the typed segment filters a cached listing without refetching", async () =
     [".git/"],
   );
   const empty = harness.runtime.view("C:\\Users\\ASUS1\\projects\\zzz");
-  assert.equal(empty.emptyText, "workspacePathNoMatch");
-  assert.equal(empty.note, "workspacePathSeparatorHint");
+  assert.equal(empty.emptyText, "workspacePathEmptyHint");
+  assert.equal(empty.note, null);
   // Typing inside the segment never changes the directory, so the cache holds.
   assert.equal(transport.calls.length, 1);
 });

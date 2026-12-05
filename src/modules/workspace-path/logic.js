@@ -195,10 +195,13 @@ export function createWorkspacePathRuntime({
       return;
     }
     runtime.seeding = true;
+    const atSeed = panel.query;
     callJson(`${LIST_PATH}?path=`, {})
       .then((body) => {
         runtime.seeding = false;
-        if (disposed) return;
+        // A slow host answer must not overwrite a path the user already typed,
+        // or drag another mode back to "=".
+        if (disposed || panel.query !== atSeed) return;
         const home =
           typeof body?.home === "string" && body.home !== ""
             ? body.home
@@ -218,7 +221,7 @@ export function createWorkspacePathRuntime({
       })
       .catch(() => {
         runtime.seeding = false;
-        if (disposed) return;
+        if (disposed || panel.query !== atSeed) return;
         panel.setError(api.t("workspacePathStartFailed"));
       });
   }
@@ -432,8 +435,7 @@ export function createWorkspacePathRuntime({
 
     result.rows = directories.rows.map(directoryRow);
     if (result.rows.length === 0) {
-      result.emptyText = api.t("workspacePathNoMatch");
-      result.note = api.t("workspacePathSeparatorHint");
+      result.emptyText = api.t("workspacePathEmptyHint");
       return result;
     }
     result.count = api.t("workspacePathCount", { count: result.rows.length });

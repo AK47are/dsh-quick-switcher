@@ -32,8 +32,13 @@ export function createArchiveView({ api, shared, restore }) {
       listLabel: api.t("listLabel"),
       searchAria: api.t("searchAria"),
       rows,
-      emptyText: rows.length === 0 && entries.length > 0 ? api.t("emptyFiltered") : null,
-      note: entries.length === 0 ? api.t("empty") : null,
+      emptyText:
+        rows.length === 0
+          ? entries.length === 0
+            ? api.t("empty")
+            : api.t("emptyFiltered")
+          : null,
+      note: null,
       hints: [
         { keys: ["Shift+Enter"], label: api.t("hintRestore") },
         { keys: ["Esc"], label: api.t("hintClose") },

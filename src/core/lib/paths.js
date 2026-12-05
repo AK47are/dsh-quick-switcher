@@ -61,6 +61,7 @@ export function stripTrailingSeparators(path) {
   if (WINDOWS_DRIVE_ONLY.test(text)) return `${text}\\`;
   if (WINDOWS_ROOT.test(text)) return `${text.slice(0, 2)}\\`;
   const stripped = text.replace(/[\\/]+$/u, "");
+  if (WINDOWS_DRIVE_ONLY.test(stripped)) return `${stripped}\\`;
   if (stripped === "") return text.startsWith("/") ? "/" : text;
   return stripped;
 }

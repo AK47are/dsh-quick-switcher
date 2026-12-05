@@ -142,8 +142,8 @@ test("the view lists archived rows and separates the two empty states", () => {
   harness.store.publish({ archivedEntries: [], rowFor: rowForOf(), filterSessions });
   const empty = harness.matcher.view({ filter: "" }, harness.panel);
   assert.deepEqual(empty.rows, []);
-  assert.equal(empty.emptyText, null);
-  assert.equal(empty.note, "empty");
+  assert.equal(empty.emptyText, "empty");
+  assert.equal(empty.note, null);
 });
 
 test("a snapshot without a row builder renders nothing", () => {

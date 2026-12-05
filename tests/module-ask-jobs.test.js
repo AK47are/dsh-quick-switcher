@@ -29,13 +29,18 @@ function record(id, overrides = {}) {
 
 function fakeRecords() {
   const map = new Map();
+  const trims = [];
   return {
     map,
+    trims,
     put: async (item) => {
       map.set(item.id, item);
       return item;
     },
     get: (id) => map.get(id) ?? null,
+    trim: async (limit) => {
+      trims.push(limit);
+    },
     clear: async () => {
       const count = map.size;
       map.clear();
@@ -143,6 +148,7 @@ test("a job streams into its record and settles on the channel", async () => {
   assert.equal(settled.length, 1);
   assert.equal(settled[0].id, "ask-1");
   assert.equal(jobs.counts().global, 0);
+  assert.deepEqual(records.trims, [1024]);
 
   const events = eventsOf(response);
   assert.deepEqual(
@@ -152,6 +158,12 @@ test("a job streams into its record and settles on the channel", async () => {
   assert.deepEqual(events[0].runningIds, []);
   assert.equal(events[1].text, "hello");
   assert.equal(events.at(-1).record.status, "done");
+
+  const late = fakeResponse();
+  jobs.attach(late);
+  const lateEvents = eventsOf(late);
+  assert.equal(lateEvents[0].settled[0].id, "ask-1");
+  assert.equal(lateEvents[0].settled[0].status, "done");
   jobs.dispose();
 });
 
@@ -224,6 +236,18 @@ test("stopping a job marks the record aborted and keeps the partial text", async
   assert.equal(stopped.answer, "partial");
   assert.ok(Number.isFinite(stopped.finishedAt));
   assert.equal(jobs.jobs.size, 0);
+  jobs.dispose();
+});
+
+test("a peer that closes during the hello frame leaves no heartbeat timer", () => {
+  const response = fakeResponse();
+  response.write = () => {
+    throw new Error("gone");
+  };
+  const jobs = createAskJobs({ records: fakeRecords(), llm: scriptedLlm([]), log: noLog });
+  const subscriber = jobs.attach(response);
+  assert.equal(subscriber.closed, true);
+  assert.equal(subscriber.timer, null);
   jobs.dispose();
 });
 

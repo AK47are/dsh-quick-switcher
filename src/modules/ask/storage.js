@@ -1,13 +1,9 @@
-/* Browser-local persistence for side-question records.
+/* Browser-local persistence for the side-question cache.
  *
- * The host owns the records now, so this module keeps two documents:
- *
- * - `dsh-quick-switcher.ask-cache.v2` is the client cache. It mirrors the host
- *   list for the first paint and for reads while a request is in flight, and it
- *   keeps a `running` record running because the host task may still be alive.
- * - `dsh-quick-switcher.ask-records.v1` is the old browser document. It is read
- *   once for migration and removed after the host accepts it; nothing writes it
- *   any more, so its `running` records normalize to aborted as they always did.
+ * The host owns the records, so this module keeps one document:
+ * `dsh-quick-switcher.ask-cache.v2` mirrors the host list for the first paint
+ * and for reads while a request is in flight, and it keeps a `running` record
+ * running because the host task may still be alive.
  */
 
 export {
@@ -34,9 +30,6 @@ import { parseAskRecords, serializeAskRecords } from "./record.js";
 
 /** Versioned key for the client cache. */
 export const ASK_CACHE_STORAGE_KEY = "dsh-quick-switcher.ask-cache.v2";
-
-/** Versioned key of the retired browser document, read once for migration. */
-export const ASK_RECORDS_STORAGE_KEY = "dsh-quick-switcher.ask-records.v1";
 
 /** localStorage without trusting the host: some shells deny or hide it. */
 function resolveStorage(storage) {
@@ -68,7 +61,7 @@ function dropOldestAskRecord(records) {
  * the browser refuses the write, so a nearly full quota costs the oldest history
  * instead of the newest question.
  */
-function createFacade({ key, storage, keepRunning }) {
+function createFacade({ key, storage }) {
   const target = resolveStorage(storage);
   let hasWarned = false;
 
@@ -110,7 +103,7 @@ function createFacade({ key, storage, keepRunning }) {
   return {
     key,
     load() {
-      return parseAskRecords(read(), { keepRunning });
+      return parseAskRecords(read(), { keepRunning: true });
     },
     save,
     clear() {
@@ -125,16 +118,5 @@ function createFacade({ key, storage, keepRunning }) {
 
 /** The client cache: keeps a running record running until the host says otherwise. */
 export function createAskCacheStorage({ storage } = {}) {
-  return createFacade({ key: ASK_CACHE_STORAGE_KEY, storage, keepRunning: true });
-}
-
-/**
- * The retired browser document.
- *
- * Only `load` and `clear` matter now: migration reads it, and a successful
- * migration clears it. The write path is kept so a test or a rollback can still
- * produce the old shape.
- */
-export function createAskRecordStorage({ storage } = {}) {
-  return createFacade({ key: ASK_RECORDS_STORAGE_KEY, storage, keepRunning: false });
+  return createFacade({ key: ASK_CACHE_STORAGE_KEY, storage });
 }

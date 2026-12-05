@@ -1050,54 +1050,6 @@ test("a follow-up replays the frozen first snapshot and the settled turn", async
   assert.deepEqual(roles.slice(-3), ["user", "assistant", "user"]);
 });
 
-test("a follow-up re-freezes when the host has no snapshot for the record", async () => {
-  const requests = [];
-  const { ctx, routes } = createContext({
-    agent: createAgent(),
-    llm: {
-      stream(options) {
-        requests.push(options);
-        return (async function* stream() {
-          yield { type: "text-delta", text: "re-frozen answer" };
-          yield { type: "finish", reason: { kind: "stop" } };
-        })();
-      },
-    },
-  });
-  apply(ctx);
-  const migrated = await post(routes.get("/dsh-quick-switcher/ask/migrate"), {
-    sourceId: "legacy-host-test",
-    records: [
-      {
-        id: "ask-migrated",
-        sessionId: "s1",
-        question: "why?",
-        answer: "old answer",
-        status: "done",
-        startedAt: 1,
-        finishedAt: 2,
-        atSeq: 4,
-      },
-    ],
-  });
-  assert.equal(migrated.status, 200, JSON.stringify(bodyOf(migrated)));
-
-  const response = await post(routes.get("/dsh-quick-switcher/ask/append"), {
-    recordId: "ask-migrated",
-    sessionId: "s1",
-    question: "more?",
-  });
-  assert.equal(response.status, 200, JSON.stringify(bodyOf(response)));
-  const after = await waitForRecord(routes, "ask-migrated");
-  assert.equal(after.history.length, 1);
-  assert.equal(after.history[0].answer, "old answer");
-  assert.equal(requests.length, 1);
-  const text = allText(requests[0].messages);
-  assert.match(text, /Side question:\nwhy\?/u);
-  assert.match(text, /old answer/u);
-  assert.match(text, /Side question:\nmore\?/u);
-});
-
 test("resetting a thread returns it to the first question", async () => {
   const requests = [];
   let calls = 0;

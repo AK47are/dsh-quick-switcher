@@ -5,7 +5,6 @@ import {
   ASK_CLEAR_PATH,
   ASK_EVENTS,
   ASK_EVENTS_PATH,
-  ASK_MIGRATE_PATH,
   ASK_PATH,
   ASK_RECORDS_PATH,
   ASK_REGENERATE_PATH,
@@ -25,10 +24,9 @@ import {
   normalizeAskRecord,
   readAskConcurrency,
   readAskRecordLimit,
-  serializeAskRecords,
   trimAskRecordsToLimit,
 } from "./record.js";
-import { createAskCacheStorage, createAskRecordStorage } from "./storage.js";
+import { createAskCacheStorage } from "./storage.js";
 import { LOWEST_EFFORT } from "./models.js";
 
 /** Re-render rate while an answer streams; text is kept on every chunk. */
@@ -203,16 +201,6 @@ async function payloadOf(response) {
   }
 }
 
-/** A stable id for the retired browser document, so a second window is a no-op. */
-function hashOf(text) {
-  let hash = 2166136261;
-  for (let index = 0; index < text.length; index += 1) {
-    hash ^= text.charCodeAt(index);
-    hash = Math.imul(hash, 16777619);
-  }
-  return `legacy-${(hash >>> 0).toString(16)}`;
-}
-
 function settledSummary(record) {
   return {
     id: record.id,
@@ -236,7 +224,6 @@ export function createAskStore({
   request = defaultRequest,
   openEvents = openAskEvents,
   cache = createAskCacheStorage(),
-  legacy = createAskRecordStorage(),
   now = Date.now,
   translate = (key) => key,
   includeAttachments = () => true,
@@ -259,8 +246,6 @@ export function createAskStore({
   let lastDeltaEmit = -Infinity;
   let lastPersistAt = -Infinity;
   let lastSettled = null;
-  let migrated = false;
-  let migrating = null;
 
   for (const record of cache.load()) items.push(record);
   recount();
@@ -464,6 +449,11 @@ export function createAskStore({
     return body;
   }
 
+  /** Keep the newest started turn first; a follow-up resets `startedAt`. */
+  function sortItems() {
+    items.sort((left, right) => (right.startedAt ?? 0) - (left.startedAt ?? 0));
+  }
+
   /** Replace or insert one authoritative record and keep the counts in step. */
   function upsert(value, { fromHost = false } = {}) {
     const record = normalizeAskRecord(value, { keepRunning: true });
@@ -473,8 +463,9 @@ export function createAskStore({
     if (previous !== null && previous.status === "running" && record.status !== "running") {
       lastSettled = settledSummary(record);
     }
-    if (index < 0) items.unshift(record);
+    if (index < 0) items.push(record);
     else items[index] = record;
+    sortItems();
     recount();
     emit();
     if (fromHost) persistStreaming();
@@ -532,11 +523,31 @@ export function createAskStore({
   /** Reconcile a reconnection: cached running rows the host does not know are dead. */
   function applyHello(payload) {
     const runningIds = new Set(Array.isArray(payload?.runningIds) ? payload.runningIds : []);
+    const settledById = new Map();
+    for (const entry of Array.isArray(payload?.settled) ? payload.settled : []) {
+      if (entry !== null && typeof entry === "object" && typeof entry.id === "string") {
+        settledById.set(entry.id, entry);
+      }
+    }
     let changed = false;
     for (let index = 0; index < items.length; index += 1) {
       const record = items[index];
       if (record.status !== "running") continue;
       if (runningIds.has(record.id) || pending.has(record.id)) continue;
+      const known = settledById.get(record.id);
+      if (known !== undefined && known.status !== "running") {
+        // The host settled this record before the hello frame reached us; keep
+        // the received text and adopt the real status instead of guessing.
+        const next = {
+          ...record,
+          status: known.status,
+          finishedAt: typeof known.finishedAt === "number" ? known.finishedAt : now(),
+        };
+        items[index] = next;
+        lastSettled = settledSummary(next);
+        changed = true;
+        continue;
+      }
       const next = { ...record, status: "aborted", finishedAt: now() };
       items[index] = next;
       lastSettled = settledSummary(next);
@@ -705,6 +716,7 @@ export function createAskStore({
       history: [...(Array.isArray(record.history) ? record.history : []), askTurnOf(record)],
     };
     items[index] = next;
+    sortItems();
     pending.add(id);
     recount();
     emit();
@@ -895,46 +907,10 @@ export function createAskStore({
 
   function ensureSession(sessionId) {
     if (typeof sessionId !== "string" || sessionId === "") return;
-    void migrateLegacy();
     const at = lastRefresh.get(sessionId) ?? -Infinity;
     if (now() - at < ASK_SESSION_REFRESH_MS) return;
     void refresh(sessionId);
   }
-
-  async function migrateLegacy() {
-    if (migrated || disposed) return;
-    if (migrating !== null) return migrating;
-    const old = legacy.load();
-    if (old.length === 0) {
-      migrated = true;
-      return;
-    }
-    migrating = (async () => {
-      const sourceId = hashOf(serializeAskRecords(old));
-      try {
-        const response = await request(
-          ASK_MIGRATE_PATH,
-          postInit({ sourceId, records: old, recordLimitBytes: readLimit() }),
-        );
-        const payload = await payloadOf(response);
-        if (Array.isArray(payload?.records)) {
-          for (const value of payload.records) upsert(value, { fromHost: true });
-        }
-        legacy.clear();
-        migrated = true;
-        persistNow();
-        emit();
-        publishActivity();
-      } catch (error) {
-        console.error("[dsh-quick-switcher] side question migration failed", error);
-      }
-    })().finally(() => {
-      migrating = null;
-    });
-    return migrating;
-  }
-
-  void migrateLegacy();
 
   function dispose() {
     if (disposed) return;
@@ -966,7 +942,6 @@ export function createAskStore({
     entriesOf,
     find,
     fork,
-    migrateLegacy,
     records: () => items.slice(),
     refresh,
     regenerate,

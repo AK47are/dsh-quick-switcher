@@ -5,7 +5,6 @@ import {
   ASK_APPEND_PATH,
   ASK_CLEAR_PATH,
   ASK_EVENTS,
-  ASK_MIGRATE_PATH,
   ASK_PATH,
   ASK_RECORDS_PATH,
   ASK_REGENERATE_PATH,
@@ -60,18 +59,6 @@ function fakeCache(initial = []) {
       state.records = records.slice();
       return { ok: true, records: state.records, text: "" };
     },
-    clear() {
-      state.clears += 1;
-      state.records = [];
-    },
-  };
-}
-
-function fakeLegacy(initial = []) {
-  const state = { records: initial.slice(), clears: 0 };
-  return {
-    state,
-    load: () => state.records.slice(),
     clear() {
       state.clears += 1;
       state.records = [];
@@ -208,10 +195,6 @@ function fakeHost() {
       if (path === ASK_USAGE_PATH) {
         return response(200, { bytes: 12, count: state.records.size });
       }
-      if (path === ASK_MIGRATE_PATH) {
-        for (const item of body.records) state.records.set(item.id, item);
-        return response(200, { records: body.records });
-      }
       if (path === FORK_PATH) {
         return response(200, { sessionId: "child" });
       }
@@ -243,12 +226,10 @@ function fakeHost() {
 
 function makeStore(host, options = {}) {
   const cache = options.cache ?? fakeCache();
-  const legacy = options.legacy ?? fakeLegacy();
   const store = createAskStore({
     request: host.request,
     openEvents: host.openEvents,
     cache,
-    legacy,
     now: options.now ?? (() => 1000),
     translate: (key) => key,
     includeAttachments: () => true,
@@ -258,7 +239,7 @@ function makeStore(host, options = {}) {
     newId: options.newId ?? (() => "ask-new"),
     onActivity: options.onActivity,
   });
-  return { store, cache, legacy };
+  return { store, cache };
 }
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
@@ -575,23 +556,42 @@ test("a cleared event empties the cache without a request", () => {
   store.dispose();
 });
 
-test("the retired browser document is migrated once and then removed", async () => {
+test("a follow-up moves the thread to the top", () => {
   const host = fakeHost();
-  const legacy = fakeLegacy([record("ask-7", { question: "old", status: "aborted" })]);
-  const { store } = makeStore(host, { legacy });
-  await store.migrateLegacy();
-  const call = host.state.calls.find((item) => item.path === ASK_MIGRATE_PATH);
-  assert.ok(call !== undefined);
-  const body = JSON.parse(call.body);
-  assert.equal(body.records.length, 1);
-  assert.match(body.sourceId, /^legacy-/u);
-  assert.equal(legacy.state.clears, 1);
-  assert.equal(store.find("ask-7").question, "old");
-  await store.migrateLegacy();
-  assert.equal(
-    host.state.calls.filter((item) => item.path === ASK_MIGRATE_PATH).length,
-    1,
+  const cache = fakeCache([
+    record("ask-new", { startedAt: 300 }),
+    record("ask-old", { startedAt: 100 }),
+  ]);
+  const { store } = makeStore(host, { cache });
+
+  host.state.emit({
+    type: ASK_EVENTS.record,
+    record: record("ask-old", { startedAt: 400, question: "next", answer: "" }),
+  });
+  assert.deepEqual(
+    store.records().map((item) => item.id),
+    ["ask-old", "ask-new"],
   );
+  store.dispose();
+});
+
+test("hello adopts a host settle instead of marking the row aborted", () => {
+  const host = fakeHost();
+  const cache = fakeCache([
+    record("ask-1", { status: "running", startedAt: 10, answer: "half" }),
+  ]);
+  const { store } = makeStore(host, { cache });
+
+  host.state.emit({
+    type: ASK_EVENTS.hello,
+    runningIds: [],
+    settled: [{ id: "ask-1", status: "done", finishedAt: 1234 }],
+    counts: { global: 0, sessions: {} },
+  });
+  const row = store.find("ask-1");
+  assert.equal(row.status, "done");
+  assert.equal(row.answer, "half");
+  assert.equal(row.finishedAt, 1234);
   store.dispose();
 });
 

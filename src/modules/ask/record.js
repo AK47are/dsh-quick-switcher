@@ -194,8 +194,8 @@ export function askRecordAtSeq(record) {
  *
  * `keepRunning` decides what a stored `running` record means. The client cache
  * keeps it, because a host task may still be generating after the page reloads.
- * The legacy browser document and the host's startup scan do not, because
- * neither can have a live request behind it.
+ * The host's startup scan keeps the status while reading, then marks each
+ * running record aborted because no request can still be live after a restart.
  */
 export function normalizeAskRecord(value, { keepRunning = false } = {}) {
   if (!isPlainObject(value)) return null;

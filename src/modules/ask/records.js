@@ -1,7 +1,7 @@
 /* Host-owned side-question records: one JSON file per record. */
 
 import { randomUUID } from "node:crypto";
-import { mkdir, readdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { access, mkdir, readdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
@@ -14,8 +14,6 @@ import {
 const DIRECTORY_MODE = 0o700;
 const FILE_MODE = 0o600;
 const RECORD_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u;
-const SOURCES_FILE = "migration-sources.json";
-const SOURCES_VERSION = 1;
 
 /**
  * Resolve the directory that holds the host records.
@@ -73,12 +71,57 @@ async function writeAtomic(target, text) {
   await writeFile(temporary, text, { mode: FILE_MODE });
   try {
     await rename(temporary, target);
+    return;
   } catch (error) {
-    // Windows can refuse a replace while the target is open elsewhere; the host
-    // is the only writer, so removing the old file and retrying is safe here.
-    if (error?.code !== "EEXIST" && error?.code !== "EPERM") throw error;
-    await unlink(target).catch(() => {});
+    // Windows can refuse a replace while the target is open elsewhere; fall
+    // back to a backup swap so a crash between the two renames still leaves a
+    // complete document behind.
+    if (error?.code !== "EEXIST" && error?.code !== "EPERM") {
+      await unlink(temporary).catch(() => {});
+      throw error;
+    }
+  }
+  const backup = `${target}.bak`;
+  // A leftover backup can only come from an interrupted replace; the target is
+  // still the last complete document, so it is safe to drop the stale copy.
+  await unlink(backup).catch(() => {});
+  try {
+    await rename(target, backup);
+  } catch (error) {
+    if (error?.code !== "ENOENT") {
+      await unlink(temporary).catch(() => {});
+      throw error;
+    }
+  }
+  try {
     await rename(temporary, target);
+  } catch (error) {
+    await rename(backup, target).catch(() => {});
+    await unlink(temporary).catch(() => {});
+    throw error;
+  }
+  await unlink(backup).catch(() => {});
+}
+
+/** Drop half-written temp files and put an interrupted backup back in place. */
+async function recoverInterruptedWrites(dir, log) {
+  const entries = await readdir(dir, { withFileTypes: true });
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    if (entry.name.endsWith(".tmp")) {
+      await unlink(join(dir, entry.name)).catch(() => {});
+      continue;
+    }
+    if (!entry.name.endsWith(".json.bak")) continue;
+    const target = join(dir, entry.name.slice(0, -".bak".length));
+    try {
+      await access(target);
+      await unlink(join(dir, entry.name)).catch(() => {});
+    } catch {
+      await rename(join(dir, entry.name), target).catch((error) => {
+        log.warn?.(`[dsh-quick-switcher:ask] could not recover ${entry.name}`, error);
+      });
+    }
   }
 }
 
@@ -95,8 +138,6 @@ export function createAskRecords({ get, directory, log = console } = {}) {
   const records = new Map();
   /** @type {Map<string, { sessionId: string, status: string, bytes: number, startedAt: number }>} */
   const index = new Map();
-  /** @type {Map<string, Map<string, string>>} source id -> old record id -> stored id */
-  const sources = new Map();
   let totalBytes = 0;
   let disposed = false;
 
@@ -134,45 +175,15 @@ export function createAskRecords({ get, directory, log = console } = {}) {
     await writeAtomic(join(dir, recordFileName(record.id)), JSON.stringify(record));
   }
 
-  async function readSources() {
-    try {
-      const raw = await readFile(join(dir, SOURCES_FILE), "utf8");
-      const parsed = JSON.parse(raw);
-      if (parsed?.version !== SOURCES_VERSION || typeof parsed.sources !== "object") return;
-      for (const [sourceId, mapping] of Object.entries(parsed.sources)) {
-        if (mapping === null || typeof mapping !== "object") continue;
-        const entries = new Map();
-        for (const [from, to] of Object.entries(mapping)) {
-          if (typeof from === "string" && typeof to === "string") entries.set(from, to);
-        }
-        sources.set(sourceId, entries);
-      }
-    } catch (error) {
-      if (error?.code !== "ENOENT") {
-        log.warn?.("[dsh-quick-switcher:ask] could not read migration sources", error);
-      }
-    }
-  }
-
-  async function writeSources() {
-    await ensureDir();
-    const payload = { version: SOURCES_VERSION, sources: {} };
-    for (const [sourceId, mapping] of sources) {
-      payload.sources[sourceId] = Object.fromEntries(mapping);
-    }
-    await writeAtomic(join(dir, SOURCES_FILE), JSON.stringify(payload));
-  }
-
   /** Scan the directory, drop corrupt files from memory, and mark dead tasks. */
   async function load() {
     try {
-      await readSources();
       await ensureDir();
+      await recoverInterruptedWrites(dir, log);
       const entries = await readdir(dir, { withFileTypes: true });
       let interrupted = 0;
       for (const entry of entries) {
         if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
-        if (entry.name === SOURCES_FILE) continue;
         const id = entry.name.slice(0, -".json".length);
         if (!isAskRecordId(id)) continue;
         let value;
@@ -290,51 +301,7 @@ export function createAskRecords({ get, directory, log = console } = {}) {
         if (error?.code !== "ENOENT") log.warn?.(`[...] could not remove ${id}`, error);
       }
     }
-    // Keep migration sources: a record the user deleted must not come back if
-    // the same old document is submitted again.
     return ids.length;
-  }
-
-  /**
-   * Move the retired browser document into the host store.
-   *
-   * A source id makes the operation idempotent across two windows that read the
-   * same old document. An id that another record already owns is remapped rather
-   * than overwritten; the response carries the mapping so the client can replace
-   * its cache with the stored copies.
-   */
-  async function migrate(values, sourceId, limit) {
-    const list_ = Array.isArray(values) ? values : [];
-    const source =
-      typeof sourceId === "string" && sourceId !== "" ? sourceId : "unknown-source";
-    let mapping = sources.get(source);
-    if (mapping === undefined) {
-      mapping = new Map();
-      sources.set(source, mapping);
-    }
-    const migrated = [];
-    for (const value of list_) {
-      const record = normalizeAskRecord(value, { keepRunning: false });
-      if (record === null) continue;
-      const previous = mapping.get(record.id);
-      if (previous !== undefined) {
-        // This source already owned the record. If the user has since cleared
-        // or evicted it, a repeated migration must not resurrect it.
-        const existing = records.get(previous);
-        if (existing !== undefined) migrated.push(existing);
-        continue;
-      }
-      let id = record.id;
-      if (records.has(id)) id = newAskRecordId();
-      const stored = { ...record, id };
-      await put(stored);
-      mapping.set(record.id, id);
-      migrated.push(stored);
-    }
-    await writeSources();
-    await trim(limit);
-    // Trimming may have dropped some migrated records; return what still exists.
-    return migrated.filter((record) => records.has(record.id));
   }
 
   function dispose() {
@@ -351,7 +318,6 @@ export function createAskRecords({ get, directory, log = console } = {}) {
     remove,
     removeMany,
     clear,
-    migrate,
     trim,
     usage,
     indexSize: () => index.size,

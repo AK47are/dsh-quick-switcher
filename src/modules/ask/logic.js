@@ -524,6 +524,8 @@ export function createAskView({ api, store, ui, actions }) {
   let detailId = null;
   /** The detail waiting for a follow-up question, or null in normal mode. */
   let followUpId = null;
+  /** The trigger form the follow-up started from, kept for Esc. */
+  let followUpMark = null;
 
   function entriesOf(sessionId) {
     if (sessionId === null) return [];
@@ -540,8 +542,18 @@ export function createAskView({ api, store, ui, actions }) {
   function back(panel) {
     if (followUpId !== null) {
       const record = store.find(followUpId);
+      const shape = followUpMark;
       followUpId = null;
-      if (record !== null) panel.setQuery(queryFor(record.question, panel));
+      followUpMark = null;
+      if (record !== null) {
+        panel.setQuery(
+          shape === null
+            ? queryFor(record.question, panel)
+            : shape.isSuffix
+              ? `${record.question}${shape.mark}`
+              : `${shape.mark}${record.question}`,
+        );
+      }
       panel.notify();
       return;
     }
@@ -612,6 +624,7 @@ export function createAskView({ api, store, ui, actions }) {
       className: "dqs-ask-row",
       run() {
         followUpId = null;
+        followUpMark = null;
         detailId = record.id;
         // The store already announced the new record; this second request
         // makes the detail render even if that announcement is ever flushed
@@ -634,6 +647,7 @@ export function createAskView({ api, store, ui, actions }) {
     if (!canFollowUp(record)) return;
     followUpId = record.id;
     detailId = record.id;
+    followUpMark = markOf(panel);
     panel.setQuery(queryFor("", panel), { caret: "end" });
     panel.notify();
   }
@@ -719,6 +733,7 @@ export function createAskView({ api, store, ui, actions }) {
             return true;
           }
           followUpId = null;
+          followUpMark = null;
           panel.setQuery(queryFor(question, panel));
           panel.notify();
           return true;
@@ -753,7 +768,10 @@ export function createAskView({ api, store, ui, actions }) {
 
     const detail = detailId === null ? null : store.find(detailId);
     if (detailId !== null && detail === null) detailId = null;
-    if (followUpId !== null && store.find(followUpId) === null) followUpId = null;
+    if (followUpId !== null && store.find(followUpId) === null) {
+      followUpId = null;
+      followUpMark = null;
+    }
     if (detail !== null) return detailView(detail, panel);
 
     const entries = entriesOf(currentId);
@@ -794,6 +812,7 @@ export function createAskView({ api, store, ui, actions }) {
                 );
                 if (record === null || record === undefined) return;
                 followUpId = null;
+                followUpMark = null;
                 detailId = record.id;
                 // The store already announced the new record; this second
                 // request makes the detail render even if that announcement is

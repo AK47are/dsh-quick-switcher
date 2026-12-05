@@ -9,7 +9,6 @@ export const ASK_REGENERATE_PATH = "/dsh-quick-switcher/ask/regenerate";
 export const ASK_RESET_PATH = "/dsh-quick-switcher/ask/reset";
 export const ASK_CLEAR_PATH = "/dsh-quick-switcher/ask/clear";
 export const ASK_USAGE_PATH = "/dsh-quick-switcher/ask/usage";
-export const ASK_MIGRATE_PATH = "/dsh-quick-switcher/ask/migrate";
 export const FORK_PATH = "/dsh-quick-switcher/fork";
 
 export const UNLOADED_MESSAGE = "dsh-quick-switcher was unloaded";

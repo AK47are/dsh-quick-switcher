@@ -9,6 +9,9 @@ export const ASK_PERSIST_MS = 1000;
 /** How often an idle event connection is pinged so a dead peer is noticed. */
 const SSE_HEARTBEAT_MS = 20000;
 
+/** How many settled summaries a reconnecting page gets to reconcile its cache. */
+const MAX_SETTLED_HISTORY = 64;
+
 /**
  * Read the failure out of one terminal finish chunk.
  *
@@ -64,7 +67,19 @@ export function createAskJobs({
   const jobs = new Map();
   /** @type {Set<object>} */
   const subscribers = new Set();
+  /** @type {Map<string, object>} */
+  const settled = new Map();
   let disposed = false;
+
+  function rememberSettled(record) {
+    settled.delete(record.id);
+    settled.set(record.id, settledSummary(record));
+    while (settled.size > MAX_SETTLED_HISTORY) {
+      const oldest = settled.keys().next().value;
+      if (oldest === undefined) break;
+      settled.delete(oldest);
+    }
+  }
 
   function counts() {
     const sessions = {};
@@ -130,14 +145,19 @@ export function createAskJobs({
     });
     response.flushHeaders?.();
     subscribers.add(subscriber);
+    // Register before the snapshot writes: a peer that disappears during the
+    // hello frame must not leave a heartbeat interval behind.
+    response.on("close", () => detach(subscriber));
     sendTo(subscriber, {
       type: ASK_EVENTS.hello,
       runningIds: [...jobs.keys()],
+      settled: [...settled.values()],
       counts: counts(),
     });
     for (const job of jobs.values()) {
       sendTo(subscriber, { type: ASK_EVENTS.record, record: job.record });
     }
+    if (subscriber.closed) return subscriber;
     subscriber.timer = setInterval(() => {
       if (subscriber.closed) return;
       try {
@@ -147,7 +167,6 @@ export function createAskJobs({
       }
     }, heartbeatMs);
     if (typeof subscriber.timer?.unref === "function") subscriber.timer.unref();
-    response.on("close", () => detach(subscriber));
     return subscriber;
   }
 
@@ -172,6 +191,14 @@ export function createAskJobs({
     return enqueueWrite(job);
   }
 
+  async function trimToLimit(job) {
+    try {
+      await records.trim(job.limit);
+    } catch (error) {
+      log.warn?.("[dsh-quick-switcher:ask] could not trim side-question records", error);
+    }
+  }
+
   async function settle(job, status, error) {
     if (job.settled) return;
     job.settled = true;
@@ -180,6 +207,8 @@ export function createAskJobs({
     job.record.error = error;
     job.record.finishedAt = now();
     await flush(job);
+    await trimToLimit(job);
+    rememberSettled(job.record);
     broadcast({ type: ASK_EVENTS.record, record: job.record });
     emitSettled?.(settledSummary(job.record));
   }
@@ -263,6 +292,8 @@ export function createAskJobs({
     job.record.status = "aborted";
     job.record.finishedAt = now();
     await flush(job);
+    await trimToLimit(job);
+    rememberSettled(job.record);
     broadcast({ type: ASK_EVENTS.record, record: job.record });
     emitSettled?.(settledSummary(job.record));
     return job.record;
@@ -284,6 +315,7 @@ export function createAskJobs({
 
   async function clear() {
     await abortAll({ persist: false });
+    settled.clear();
     await records.clear();
     broadcast({ type: ASK_EVENTS.cleared });
   }

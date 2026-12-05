@@ -32,7 +32,6 @@ import {
   ASK_APPEND_PATH,
   ASK_CLEAR_PATH,
   ASK_EVENTS_PATH,
-  ASK_MIGRATE_PATH,
   ASK_PATH,
   ASK_RECORDS_PATH,
   ASK_REGENERATE_PATH,
@@ -48,7 +47,7 @@ const MAX_CONTEXT_CHARS = 12000;
 const OUTPUT_TOKEN_RESERVE = 4096;
 const CHARS_PER_TOKEN = 2.5;
 const MAX_LIVE_CHARS = 1000000;
-const MAX_MIGRATED_RECORDS = 5000;
+
 /**
  * How many frozen first-turn snapshots the host keeps in memory.
  *
@@ -58,6 +57,8 @@ const MAX_MIGRATED_RECORDS = 5000;
  * follow-up, which is also what happens after a host restart.
  */
 const MAX_FROZEN_SNAPSHOTS = 32;
+/** Marks the turn one append request wrote, so a failed start cannot undo a newer one. */
+const APPEND_ATTEMPT = Symbol("appendAttempt");
 const LIVE_STATE_OPEN = "<LIVE_SESSION_STATE>";
 const LIVE_STATE_CLOSE = "</LIVE_SESSION_STATE>";
 const LIVE_TEXT_OPEN = "[LIVE_SESSION_STATE_OPEN]";
@@ -113,10 +114,6 @@ export default defineHostModule("ask", (api) => {
       { path: ASK_RESET_PATH, handler: (request, response) => resetRoute(deps, request, response) },
       { path: ASK_CLEAR_PATH, handler: (request, response) => clearRoute(deps, request, response) },
       { path: ASK_USAGE_PATH, handler: (request, response) => usageRoute(deps, request, response) },
-      {
-        path: ASK_MIGRATE_PATH,
-        handler: (request, response) => migrateRoute(deps, request, response),
-      },
       { path: FORK_PATH, handler: (request, response) => forkRoute(deps, request, response) },
     ],
     listeners: [
@@ -713,6 +710,7 @@ async function appendRoute({ ctx, records, jobs, live, snapshots }, request, res
     ...record,
     history: Array.isArray(record.history) ? record.history : [],
   };
+  const attempt = Symbol("append");
   // Snapshot the settled turn before the reset overwrites its fields. The new
   // question then becomes the live top-level turn exactly like the first one.
   record.history = [...previous.history, askTurnOf(record)];
@@ -733,6 +731,7 @@ async function appendRoute({ ctx, records, jobs, live, snapshots }, request, res
     startedAt: Date.now(),
     finishedAt: null,
   });
+  record[APPEND_ATTEMPT] = attempt;
   try {
     await records.put(record);
   } catch (error) {
@@ -748,9 +747,15 @@ async function appendRoute({ ctx, records, jobs, live, snapshots }, request, res
   });
   if (!started) {
     // Another window may have appended to the same record while this route was
-    // resolving the model. Only roll back the record this request claimed; a
-    // record another task already moved forward must keep its newer turn.
-    if (record.status === "running" && record.question === question) {
+    // resolving the model. Only roll back the turn this request wrote; a record
+    // another task already moved forward must keep its newer turn and its text.
+    if (
+      record[APPEND_ATTEMPT] === attempt &&
+      records.get(id) === record &&
+      record.status === "running" &&
+      record.question === question
+    ) {
+      delete record[APPEND_ATTEMPT];
       Object.assign(record, previous);
       await records.put(record).catch(() => {});
     }
@@ -780,26 +785,6 @@ async function usageRoute({ records }, request, response) {
   await records.whenReady();
   await records.trim(readAskRecordLimit(body.recordLimitBytes));
   return sendJson(response, 200, records.usage());
-}
-
-/** Move the retired browser document into the host store, idempotently. */
-async function migrateRoute({ records }, request, response) {
-  if (!requireMethod(request, response, "POST")) return;
-  if (!requireOrigin(request, response)) return;
-  const body = await readObjectBody(request, response);
-  if (body === undefined) return;
-  const values = Array.isArray(body.records) ? body.records : null;
-  if (values === null) return sendJson(response, 400, { error: "records must be an array" });
-  if (values.length > MAX_MIGRATED_RECORDS) {
-    return sendJson(response, 413, { error: "too many records to migrate at once" });
-  }
-  await records.whenReady();
-  const migrated = await records.migrate(
-    values,
-    typeof body.sourceId === "string" ? body.sourceId : "",
-    readAskRecordLimit(body.recordLimitBytes),
-  );
-  return sendJson(response, 200, { records: migrated });
 }
 
 /**

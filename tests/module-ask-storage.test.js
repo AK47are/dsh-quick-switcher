@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  ASK_RECORDS_STORAGE_KEY,
+  ASK_CACHE_STORAGE_KEY,
   ASK_RECORD_LIMIT_DEFAULT_BYTES,
   ASK_RECORD_LIMIT_MAX_BYTES,
   askRecordLimitBytesOfMegabytes,
-  createAskRecordStorage,
+  createAskCacheStorage,
   formatAskRecordSize,
   normalizeAskRecord,
   parseAskRecords,
@@ -50,7 +50,7 @@ function stored(overrides = {}) {
 /** A storage double that counts nothing and never fails. */
 function memoryStorage(initial = null) {
   const map = new Map();
-  if (initial !== null) map.set(ASK_RECORDS_STORAGE_KEY, initial);
+  if (initial !== null) map.set(ASK_CACHE_STORAGE_KEY, initial);
   return {
     map,
     getItem: (key) => (map.has(key) ? map.get(key) : null),
@@ -173,7 +173,7 @@ test("a record keeps its settled turns and repairs the corrupt ones", () => {
   assert.equal(askRecordAtSeq(record), 2);
 });
 
-test("a legacy record without history stays a one-turn thread", () => {
+test("a record without history stays a one-turn thread", () => {
   const record = normalizeAskRecord(stored());
   assert.deepEqual(record.history, []);
   assert.equal(askRecordTitle(record), "why");
@@ -301,7 +301,7 @@ test("the byte cap never drops a running record", () => {
 
 test("storage round-trips records through a storage-like object", () => {
   const storage = memoryStorage();
-  const facade = createAskRecordStorage({ storage });
+  const facade = createAskCacheStorage({ storage });
   const records = [normalizeAskRecord(stored())];
 
   assert.deepEqual(facade.save(records), {
@@ -309,23 +309,23 @@ test("storage round-trips records through a storage-like object", () => {
     records,
     text: serializeAskRecords(records),
   });
-  assert.equal(storage.map.has(ASK_RECORDS_STORAGE_KEY), true);
+  assert.equal(storage.map.has(ASK_CACHE_STORAGE_KEY), true);
   // The settings readout must weigh exactly the text the writer stored.
-  const written = storage.map.get(ASK_RECORDS_STORAGE_KEY);
+  const written = storage.map.get(ASK_CACHE_STORAGE_KEY);
   assert.equal(weighAskRecords(records).text, written);
   assert.equal(weighAskRecords(records).bytes, written.length * 2);
   assert.deepEqual(facade.load(), records);
 
   facade.clear();
-  assert.equal(storage.map.has(ASK_RECORDS_STORAGE_KEY), false);
+  assert.equal(storage.map.has(ASK_CACHE_STORAGE_KEY), false);
   assert.deepEqual(facade.load(), []);
 });
 
 test("a denied storage reads as empty and a missing writer keeps memory only", () => {
-  const facade = createAskRecordStorage({ storage: memoryStorage() });
+  const facade = createAskCacheStorage({ storage: memoryStorage() });
   assert.deepEqual(facade.load(), []);
 
-  const withoutWriter = createAskRecordStorage({ storage: {} });
+  const withoutWriter = createAskCacheStorage({ storage: {} });
   const result = withoutWriter.save([normalizeAskRecord(stored())]);
   assert.equal(result.ok, false);
   assert.deepEqual(withoutWriter.load(), []);
@@ -336,11 +336,11 @@ test("a full quota drops the oldest record and retries the write", () => {
   const oldest = normalizeAskRecord(stored({ id: "old", answer: "y".repeat(80), startedAt: 1 }));
   const limit = serializeAskRecords([newest]).length + 5;
   const storage = cappedStorage(limit);
-  const facade = createAskRecordStorage({ storage });
+  const facade = createAskCacheStorage({ storage });
 
   const result = facade.save([newest, oldest]);
   assert.equal(result.ok, true);
-  const persisted = JSON.parse(storage.map.get(ASK_RECORDS_STORAGE_KEY));
+  const persisted = JSON.parse(storage.map.get(ASK_CACHE_STORAGE_KEY));
   assert.deepEqual(
     persisted.map((record) => record.id),
     ["new"],

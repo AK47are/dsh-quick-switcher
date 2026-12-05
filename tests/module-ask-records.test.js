@@ -37,7 +37,7 @@ function record(id, overrides = {}) {
 }
 
 function recordFiles(dir) {
-  return readdirSync(dir).filter((name) => name.endsWith(".json") && name !== "migration-sources.json");
+  return readdirSync(dir).filter((name) => name.endsWith(".json"));
 }
 
 test("records are one JSON file each and list newest first", async () => {
@@ -54,6 +54,20 @@ test("records are one JSON file each and list newest first", async () => {
   assert.equal(records.usage().count, 2);
   assert.ok(records.usage().bytes > 0);
   assert.deepEqual(recordFiles(dir).sort(), ["ask-1.json", "ask-2.json"]);
+  records.dispose();
+});
+
+test("the startup scan restores a backup and drops temp files", async () => {
+  const dir = tempDir();
+  writeFileSync(join(dir, "ask-1.json.bak"), JSON.stringify(record("ask-1")));
+  writeFileSync(join(dir, "ask-2.json.dead.tmp"), "{half");
+  const records = createAskRecords({ directory: dir });
+  await records.whenReady();
+
+  assert.equal(records.get("ask-1").id, "ask-1");
+  const names = readdirSync(dir);
+  assert.equal(names.includes("ask-1.json.bak"), false);
+  assert.equal(names.some((name) => name.endsWith(".tmp")), false);
   records.dispose();
 });
 
@@ -95,42 +109,16 @@ test("the byte cap trims settled records but keeps running ones", async () => {
   records.dispose();
 });
 
-test("migration is idempotent per source and remaps a colliding id", async () => {
+test("clearing removes every record file", async () => {
   const dir = tempDir();
   const records = createAskRecords({ directory: dir });
   await records.whenReady();
-  const old = record("ask-1", { question: "from browser" });
-  const first = await records.migrate([old], "legacy-a", 1024 * 1024);
-  assert.deepEqual(first.map((item) => item.id), ["ask-1"]);
-  const second = await records.migrate([old], "legacy-a", 1024 * 1024);
-  assert.deepEqual(second.map((item) => item.id), ["ask-1"]);
-  assert.equal(records.usage().count, 1);
-
-  const collision = await records.migrate(
-    [record("ask-1", { question: "other browser", startedAt: 5 })],
-    "legacy-b",
-    1024 * 1024,
-  );
-  assert.equal(collision.length, 1);
-  assert.notEqual(collision[0].id, "ask-1");
-  assert.equal(collision[0].question, "other browser");
-  assert.equal(records.usage().count, 2);
-  records.dispose();
-});
-
-test("clearing removes record files and keeps migration sources", async () => {
-  const dir = tempDir();
-  const records = createAskRecords({ directory: dir });
-  await records.whenReady();
-  await records.migrate([record("ask-1")], "legacy-a", 1024 * 1024);
+  await records.put(record("ask-1"));
   await records.put(record("ask-2"));
   const removed = await records.clear();
   assert.equal(removed, 2);
   assert.deepEqual(records.list(), []);
   assert.deepEqual(recordFiles(dir), []);
-  // The source marker survives, so the same old document is not reimported.
-  const again = await records.migrate([record("ask-1")], "legacy-a", 1024 * 1024);
-  assert.equal(again.length, 0);
   records.dispose();
 });
 

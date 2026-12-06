@@ -7,9 +7,10 @@ node_modules/
 *.tgz
 .DS_Store
 
-# Local scratch space: benchmark scripts, extracted asar trees, publish notes
-# and screenshots never belong in the repository. The glossary and the decision
-# records are the tracked parts of .agents.
+# Local scratch space: design drafts, benchmark scripts, extracted asar trees,
+# publish notes and screenshots never belong in the repository. Only the
+# glossary, the guides, the ADR records and the images they reference are
+# tracked, under .agents/docs/.
 /.agents/*
 !/.agents/CONTEXT.md
 !/.agents/docs/

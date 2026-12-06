@@ -86,6 +86,42 @@ test("the startup scan marks a running record as interrupted", async () => {
   second.dispose();
 });
 
+test("the startup scan cancels a retry that was still scheduled", async () => {
+  const dir = tempDir();
+  const first = createAskRecords({ directory: dir });
+  await first.whenReady();
+  await first.put(
+    record("ask-retry", {
+      status: "running",
+      finishedAt: null,
+      retry: {
+        retry: 1,
+        mode: "normal",
+        maxRetries: 5,
+        delayMs: 500,
+        failure: { code: "RATE_LIMIT", message: "busy" },
+        state: "scheduled",
+        scheduledAt: 10,
+      },
+    }),
+  );
+  first.dispose();
+
+  const second = createAskRecords({ directory: dir });
+  await second.whenReady();
+  const restored = second.get("ask-retry");
+  assert.equal(restored.status, "aborted");
+  assert.equal(restored.retry.state, "cancelled");
+  assert.equal(restored.retry.retry, 1);
+  second.dispose();
+
+  // The rewrite is durable, not only the in-memory repair.
+  const third = createAskRecords({ directory: dir });
+  await third.whenReady();
+  assert.equal(third.get("ask-retry").retry.state, "cancelled");
+  third.dispose();
+});
+
 test("a corrupt record file is skipped, not fatal", async () => {
   const dir = tempDir();
   writeFileSync(join(dir, "ask-bad.json"), "{not json", "utf8");

@@ -7,6 +7,7 @@ import { join } from "node:path";
 import {
   ASK_RECORD_LIMIT_DEFAULT_BYTES,
   ASK_STATUS_VALUES,
+  cancelledAskRetry,
   normalizeAskRecord,
   readAskRecordLimit,
 } from "./record.js";
@@ -202,6 +203,11 @@ export function createAskRecords({ get, directory, log = console } = {}) {
           interrupted += 1;
           record.status = "aborted";
           record.finishedAt = Date.now();
+          // The process that scheduled the retry is gone, so a wait that never
+          // started must not keep counting down in the detail. `normalizeAskRecord`
+          // already cancels a scheduled retry on a non-running status, but the
+          // startup path marks the record itself after normalization.
+          record.retry = cancelledAskRetry(record).retry;
           try {
             await writeRecordFile(record);
           } catch (error) {

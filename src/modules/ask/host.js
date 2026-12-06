@@ -360,6 +360,8 @@ async function askRoute({ ctx, records, jobs, live, snapshots }, request, respon
     // A thread starts with no earlier exchanges; appending moves the settled
     // turn here and resets the top-level fields for the new question.
     history: [],
+    // The first attempt of a new question has no retry chain yet.
+    retry: null,
   };
   try {
     await records.put(record);
@@ -489,6 +491,8 @@ async function resetRoute({ ctx, records, jobs, live, snapshots }, request, resp
   Object.assign(record, {
     question: firstQuestion,
     history: [],
+    // A reset is a new request, so the old retry chain does not carry over.
+    retry: null,
     answer: "",
     reasoning: "",
     includeAttachments,
@@ -598,6 +602,9 @@ async function regenerateRoute({ ctx, records, jobs, live, snapshots }, request,
   Object.assign(record, {
     answer: "",
     reasoning: "",
+    // Regenerating re-answers the current question, so the previous attempt's
+    // retry chain is not part of the new attempt.
+    retry: null,
     includeAttachments,
     choice: choiceOf(pinned.choice, effort),
     provider: selection.provider,
@@ -718,6 +725,9 @@ async function appendRoute({ ctx, records, jobs, live, snapshots }, request, res
     question,
     answer: "",
     reasoning: "",
+    // The settled turn carried its retry chain into history above; the new
+    // question starts with a clean chain.
+    retry: null,
     includeAttachments,
     choice: choiceOf(pinned.choice, effort),
     provider: selection.provider,

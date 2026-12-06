@@ -21,6 +21,7 @@ import {
   ASK_RECORD_LIMIT_DEFAULT_BYTES,
   askRecordTitle,
   askTurnOf,
+  cancelledAskRetry,
   normalizeAskRecord,
   readAskConcurrency,
   readAskRecordLimit,
@@ -416,6 +417,7 @@ export function createAskStore({
       startedAt: now(),
       finishedAt: null,
       history: [],
+      retry: null,
     };
   }
 
@@ -500,6 +502,10 @@ export function createAskStore({
             ? local.reasoning
             : incoming.reasoning,
         usage: local.usage ?? incoming.usage,
+        // The POST response is the attempt's initial state. If the event channel
+        // already published a scheduled or started retry, that state is newer
+        // and must not be erased by the response's `null` chain.
+        retry: local.retry ?? incoming.retry,
         status: "running",
       },
       { fromHost: true },
@@ -538,17 +544,17 @@ export function createAskStore({
       if (known !== undefined && known.status !== "running") {
         // The host settled this record before the hello frame reached us; keep
         // the received text and adopt the real status instead of guessing.
-        const next = {
+        const next = cancelledAskRetry({
           ...record,
           status: known.status,
           finishedAt: typeof known.finishedAt === "number" ? known.finishedAt : now(),
-        };
+        });
         items[index] = next;
         lastSettled = settledSummary(next);
         changed = true;
         continue;
       }
-      const next = { ...record, status: "aborted", finishedAt: now() };
+      const next = cancelledAskRetry({ ...record, status: "aborted", finishedAt: now() });
       items[index] = next;
       lastSettled = settledSummary(next);
       changed = true;
@@ -611,12 +617,12 @@ export function createAskStore({
     const index = items.findIndex((item) => item.id === id);
     if (index < 0) return;
     const previous = items[index];
-    const next = {
+    const next = cancelledAskRetry({
       ...previous,
       status: "error",
       error: messageOf(error) || translate("askFailed"),
       finishedAt: now(),
-    };
+    });
     items[index] = next;
     lastSettled = settledSummary(next);
     recount();
@@ -714,6 +720,9 @@ export function createAskStore({
       startedAt: now(),
       finishedAt: null,
       history: [...(Array.isArray(record.history) ? record.history : []), askTurnOf(record)],
+      // The previous turn carried its retry chain into history above; the new
+      // question starts with a clean chain.
+      retry: null,
     };
     items[index] = next;
     sortItems();
@@ -870,7 +879,7 @@ export function createAskStore({
         continue;
       }
       if (record.status === "running") {
-        const next = { ...record, status: "aborted", finishedAt: now() };
+        const next = cancelledAskRetry({ ...record, status: "aborted", finishedAt: now() });
         items[index] = next;
         lastSettled = settledSummary(next);
         adjustCounts(record, next);

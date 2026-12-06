@@ -13,6 +13,7 @@ import {
   reasoningSummary,
   statusLabelKey,
 } from "./logic.js";
+import { retryFailureText } from "./retry.js";
 
 const h = React.createElement;
 
@@ -41,6 +42,103 @@ function formatUsage(usage, t) {
   if (!Number.isFinite(input) || !Number.isFinite(output)) return "";
   if (input === 0 && output === 0) return "";
   return `${t("usageInput")} ${input} · ${t("usageOutput")} ${output}`;
+}
+
+/**
+ * The attempt cap one retry row prints.
+ *
+ * Always mode has no finite budget, so it prints the same infinite sign the
+ * official chat row prints instead of inventing a number.
+ */
+function retryMaximumOf(retry) {
+  return retry.mode === "always" || typeof retry.maxRetries !== "number"
+    ? "∞"
+    : String(retry.maxRetries);
+}
+
+/** Seconds left in a scheduled retry, never below one while the wait is open. */
+function retrySecondsLeft(retry, at) {
+  const scheduledAt = retry.scheduledAt > 0 ? retry.scheduledAt : at;
+  return Math.max(1, Math.ceil((scheduledAt + retry.delayMs - at) / 1000));
+}
+
+/** The delay detail in seconds, keeping half-second precision for short waits. */
+function retryDelayText(retry, t) {
+  return t("askRetryDelayValue", { seconds: Number((retry.delayMs / 1000).toFixed(1)) });
+}
+
+/**
+ * The retry chain for one turn, rendered like the chat panel's retry row.
+ *
+ * A scheduled row counts down in whole seconds and shimmers while it waits; a
+ * started or cancelled row keeps the final wording so a settled transcript can
+ * explain why the answer was delayed. The details carry the scheduled delay and
+ * the failure that admitted the retry, which is the pair a reader needs to tell
+ * a rate limit from a transport error.
+ *
+ * The timestamp comes from the host record, so the countdown survives a page
+ * reconnect in the middle of a backoff instead of restarting from the full
+ * delay. The timer only runs while the state is scheduled; a settled row is a
+ * static line.
+ */
+export function AskRetryRow({ retry, t }) {
+  const [now, setNow] = React.useState(Date.now());
+  const isScheduled = retry.state === "scheduled";
+  React.useEffect(() => {
+    if (!isScheduled) return;
+    const timer = setInterval(() => setNow(Date.now()), 250);
+    return () => clearInterval(timer);
+  }, [isScheduled, retry.scheduledAt, retry.delayMs]);
+
+  const maximum = retryMaximumOf(retry);
+  let label;
+  if (isScheduled) {
+    label = t("askRetryScheduled", {
+      seconds: retrySecondsLeft(retry, now),
+      retry: retry.retry,
+      maximum,
+    });
+  } else if (retry.state === "started") {
+    label = t("askRetryStarted", { retry: retry.retry, maximum });
+  } else {
+    label = t("askRetryCancelled");
+  }
+  const failure = retryFailureText(retry.failure);
+
+  return h(
+    "details",
+    {
+      className: "dqs-ask-retry",
+      "data-active": isScheduled || undefined,
+    },
+    h(
+      "summary",
+      { className: "dqs-ask-retry-summary" },
+      h(
+        "span",
+        { className: "dqs-ask-retry-text", role: "status" },
+        h(primitives.TextShimmer, { active: isScheduled }, label),
+      ),
+    ),
+    h(
+      "div",
+      { className: "dqs-ask-retry-details" },
+      h(
+        "div",
+        null,
+        h("span", { className: "dqs-ask-retry-label" }, t("askRetryDelay")),
+        retryDelayText(retry, t),
+      ),
+      failure === ""
+        ? null
+        : h(
+            "div",
+            null,
+            h("span", { className: "dqs-ask-retry-label" }, t("askRetryFailure")),
+            failure,
+          ),
+    ),
+  );
 }
 
 /**
@@ -182,6 +280,9 @@ function askTurnElement(turn, t, labels, key, thinking) {
       ),
       labelKey === null ? null : h("span", { className: "dqs-ask-badge" }, t(labelKey)),
     ),
+    turn.retry === null || turn.retry === undefined
+      ? null
+      : h(AskRetryRow, { key: "retry", retry: turn.retry, t }),
     reasoning === ""
       ? null
       : AskThinkingBlock({
@@ -315,6 +416,12 @@ export function AskDetail({ descriptor, instance, t }) {
   const reasoning = record === null ? "" : displayReasoning(record.reasoning);
   const history =
     record === null || !Array.isArray(record.history) ? [] : record.history;
+  // A retry state change can replace the answer with an empty one, so the
+  // follow-at-bottom rule needs this as a dependency of its own.
+  const retryState =
+    record === null || record.retry === null || record.retry === undefined
+      ? ""
+      : `${record.retry.state}:${String(record.retry.retry)}`;
 
   const scrollRef = React.useRef(null);
   const followRef = React.useRef(true);
@@ -361,7 +468,7 @@ export function AskDetail({ descriptor, instance, t }) {
     const node = scrollRef.current;
     if (node === null || !followRef.current) return;
     node.scrollTop = node.scrollHeight;
-  }, [answer, reasoning, status, history.length]);
+  }, [answer, reasoning, status, history.length, retryState]);
 
   if (record === null) return null;
 
@@ -409,11 +516,17 @@ export function AskDetail({ descriptor, instance, t }) {
   }
 
   let body = null;
-  if (running && answer === "" && reasoning === "") {
+  if (
+    running &&
+    answer === "" &&
+    reasoning === "" &&
+    record.retry?.state !== "scheduled"
+  ) {
     // No content has arrived yet, so this must not claim the model is thinking:
     // the wait may be the network, the host, or the provider's queue. The chat
     // panel's own pre-first-token label is "analyzing the request", so the two
-    // surfaces name the same state the same way.
+    // surfaces name the same state the same way. A scheduled retry already
+    // explains the wait above the answer, so the two lines are not stacked.
     body = h(
       "span",
       { className: "dqs-ask-waiting" },
@@ -464,6 +577,9 @@ export function AskDetail({ descriptor, instance, t }) {
     badges.length === 0
       ? null
       : h("div", { className: "dqs-ask-status" }, badges),
+    record.retry === null || record.retry === undefined
+      ? null
+      : h(AskRetryRow, { key: "retry", retry: record.retry, t }),
     reasoning === ""
       ? null
       : AskThinkingBlock({

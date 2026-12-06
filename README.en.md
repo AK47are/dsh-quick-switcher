@@ -81,6 +81,7 @@ Type `?` or `？` and the question, then press Enter. The answer streams into th
 - Closing the panel or the browser window leaves generation running in the host; when you come back the record is in the `?` list with the full answer, and a still-running one reattaches and keeps streaming
 - Refreshing only drops the page connection; the host task continues and the list fills in from the host
 - `X` re-asks the latest question and keeps the earlier turns; `R` re-asks from the first question and clears the earlier turns. On a single-turn record both re-ask the only question, except `R` reads the main session again. Both read the model, level and attachment switch from the current settings and the pending card currently on screen
+- When a model request fails, it retries under the provider's retry policy, the same rules official sessions use: normal mode has a bounded number of attempts, while always mode keeps retrying until success or until you stop. The failed attempt's answer, thinking and usage are discarded, and the detail keeps one expandable retry row; every retry is another billed provider request
 - At most 3 side questions run per session and 10 globally; the ask row cannot run at the cap and shows the cap hint, a follow-up names the cap, and both caps are editable in Settings
 - Record storage in Settings defaults to 1 MB and lives under `dsh-quick-switcher/ask-records` in the local DSH data directory, with the browser keeping only a cache; the readout and clearing act on the host files, and clearing takes two clicks
 - In the detail view, `Esc` returns to the list with the input reduced to the bare trigger and the record you were reading still highlighted (in a follow-up, `Esc` first cancels back to the detail; in the list, it closes the panel), `A` follows up, `C` copies, `X` re-asks the latest question, `R` re-asks from the first question, `F` forks and `S` stops. The footer keeps the fixed A, C, X, R, F order; without an answer A and C are greyed out and F is absent, so X stays third; the follow-up footer names Enter to confirm and Esc to cancel
@@ -91,7 +92,7 @@ Apart from the model request a side question makes, the plugin sends nothing.
 
 - Settings, mode switches, the default mode and session access times live in browser local storage
 - Side-question records live under `dsh-quick-switcher/ask-records` in the local DSH data directory, unencrypted; Settings can cap or clear them. A side question never enters the DSH session log, and only an explicit fork writes the question and answer into a new session
-- Asking, following up or regenerating a side question sends the conversation the model can see, its tool calls and the running step to the selected provider; images and files ride along by default and can be turned off in Settings. A follow-up replays the snapshot frozen at the first question, but the attachment switch is read again, so turning it off replaces frozen images and files with placeholders
+- Asking, following up or regenerating a side question sends the conversation the model can see, its tool calls and the running step to the selected provider; images and files ride along by default and can be turned off in Settings. A follow-up replays the snapshot frozen at the first question, but the attachment switch is read again, so turning it off replaces frozen images and files with placeholders; a retry sends the same request again and is billed as another provider request
 - The side-question host endpoints are internal to the local DSH host and are not a public API
 - Workspace-path directory reads and directory creation go through local host endpoints; they touch only this machine and send nothing
 - The plugin has no telemetry or analytics
@@ -106,6 +107,7 @@ Apart from the model request a side question makes, the plugin sends nothing.
 - Archived sessions never appear in the default and workspace lists, only in the `~` archive mode; blank drafts and subagent sessions never appear in any list; and browser-local state does not follow you to another browser
 - There is no completion notice while the page is closed; a background answer waits in the `?` list
 - Restarting the host interrupts running side questions; the record is marked stopped and keeps what arrived
+- Side-question retries follow the provider configuration: normal mode has an attempt cap, while always mode keeps retrying until success, a stop, or plugin unload; closing the panel or the page does not stop it, and every retry is billed again
 
 ## Documentation
 

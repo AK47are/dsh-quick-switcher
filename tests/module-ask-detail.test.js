@@ -53,6 +53,14 @@ function find(node, predicate, out = []) {
     return out;
   }
   if (typeof node !== "object") return out;
+  // The stub does not render function components on its own. The retry row is
+  // a component because it owns the countdown timer, so render it here before
+  // walking its output; the hooks are the same no-op stubs the rest of the
+  // suite relies on.
+  if (typeof node.type === "function") {
+    find(node.type(node.props ?? {}), predicate, out);
+    return out;
+  }
   if (predicate(node)) out.push(node);
   find(node.children, predicate, out);
   return out;
@@ -81,6 +89,36 @@ function hasWaitingPlaceholder(tree) {
   return waitingRow(tree) !== null;
 }
 
+/** The retry disclosure row, or null when the record never retried. */
+function retryRow(tree) {
+  return (
+    find(
+      tree,
+      (node) => node.type === "details" && node.props?.className === "dqs-ask-retry",
+    )[0] ?? null
+  );
+}
+
+/** The visible status line inside one retry row. */
+function retryLabel(row) {
+  const shimmer = find(row, (node) => node.type === "TextShimmer")[0];
+  return shimmer?.children?.[0] ?? null;
+}
+
+/** Every string the subtree renders, including the details values. */
+function textOf(node, out = []) {
+  if (typeof node === "string") {
+    out.push(node);
+    return out;
+  }
+  if (Array.isArray(node)) {
+    for (const child of node) textOf(child, out);
+    return out;
+  }
+  if (node !== null && typeof node === "object") textOf(node.children, out);
+  return out;
+}
+
 const ZH = {
   askCodeCopy: "复制",
   askCodeCopied: "已复制",
@@ -92,6 +130,12 @@ const ZH = {
   askStatusAborted: "已中止",
   askStatusError: "出错",
   askWaiting: "正在分析请求…",
+  askRetryScheduled: "{seconds} 秒后重试（第 {retry}/{maximum} 次）",
+  askRetryStarted: "第 {retry}/{maximum} 次重试已开始",
+  askRetryCancelled: "重试已取消",
+  askRetryDelay: "延迟",
+  askRetryFailure: "失败",
+  askRetryDelayValue: "{seconds} 秒",
   askThinkingTitle: "思考",
   askEmptyAnswer: "没有返回内容",
   askTurnQuestion: "问：{question}",
@@ -118,6 +162,12 @@ const EN = {
   askStatusAborted: "Stopped",
   askStatusError: "Error",
   askWaiting: "Analyzing the request…",
+  askRetryScheduled: "Retrying in {seconds}s ({retry}/{maximum})",
+  askRetryStarted: "Retry {retry}/{maximum} started",
+  askRetryCancelled: "Retry cancelled",
+  askRetryDelay: "Delay",
+  askRetryFailure: "Failure",
+  askRetryDelayValue: "{seconds}s",
   askThinkingTitle: "Think",
   askEmptyAnswer: "No content returned",
   askTurnQuestion: "Ask: {question}",
@@ -156,6 +206,21 @@ function makeRecord(overrides = {}) {
     effortName: "",
     error: null,
     status: "running",
+    retry: null,
+    ...overrides,
+  };
+}
+
+/** One retry chain, scheduled right now so the countdown is deterministic. */
+function makeRetry(overrides = {}) {
+  return {
+    retry: 2,
+    mode: "normal",
+    maxRetries: 5,
+    delayMs: 3000,
+    failure: { code: "RATE_LIMIT", message: "busy" },
+    state: "scheduled",
+    scheduledAt: Date.now(),
     ...overrides,
   };
 }
@@ -575,4 +640,103 @@ test("the follow-up footer names Enter and Esc", async () => {
         node.children?.includes("取消"),
     ).length > 0,
   );
+});
+
+test("a scheduled retry counts down and carries its delay and failure", async () => {
+  const detail = await loadDetail();
+  const record = makeRecord({ answer: "", retry: makeRetry() });
+  const tree = render(detail, record, translateWith(ZH));
+  const row = retryRow(tree);
+
+  assert.notEqual(row, null);
+  assert.equal(row.props["data-active"], true);
+  assert.equal(retryLabel(row), "3 秒后重试（第 2/5 次）");
+  const shimmer = find(row, (node) => node.type === "TextShimmer")[0];
+  assert.equal(shimmer.props.active, true);
+  // The retry row already explains the wait, so the generic waiting line is
+  // not stacked under it.
+  assert.equal(hasWaitingPlaceholder(tree), false);
+
+  const strings = textOf(row);
+  assert.ok(strings.includes("延迟"));
+  assert.ok(strings.includes("3 秒"));
+  assert.ok(strings.includes("失败"));
+  assert.ok(strings.includes("busy (RATE_LIMIT)"));
+});
+
+test("a started retry keeps its wording without a countdown", async () => {
+  const detail = await loadDetail();
+  const record = makeRecord({
+    answer: "",
+    status: "running",
+    retry: makeRetry({ state: "started" }),
+  });
+  const tree = render(detail, record, translateWith(ZH));
+  const row = retryRow(tree);
+
+  assert.notEqual(row, null);
+  assert.equal(row.props["data-active"], undefined);
+  assert.equal(retryLabel(row), "第 2/5 次重试已开始");
+  // A started retry waits for its first token like any other running attempt.
+  assert.ok(hasWaitingPlaceholder(tree));
+});
+
+test("a cancelled retry says so and keeps the failure detail", async () => {
+  const detail = await loadDetail();
+  const record = makeRecord({
+    answer: "",
+    status: "aborted",
+    retry: makeRetry({ state: "cancelled" }),
+  });
+  const row = retryRow(render(detail, record, translateWith(ZH)));
+
+  assert.notEqual(row, null);
+  assert.equal(retryLabel(row), "重试已取消");
+  assert.ok(textOf(row).includes("busy (RATE_LIMIT)"));
+});
+
+test("always mode prints the infinite cap", async () => {
+  const detail = await loadDetail();
+  const record = makeRecord({
+    answer: "",
+    retry: makeRetry({ mode: "always", maxRetries: null }),
+  });
+  const row = retryRow(render(detail, record, translateWith(ZH)));
+  assert.equal(retryLabel(row), "3 秒后重试（第 2/∞ 次）");
+});
+
+test("the retry row follows the interface language", async () => {
+  const detail = await loadDetail();
+  const record = makeRecord({ answer: "", retry: makeRetry() });
+  const row = retryRow(render(detail, record, translateWith(EN)));
+
+  assert.equal(retryLabel(row), "Retrying in 3s (2/5)");
+  assert.ok(textOf(row).includes("Delay"));
+  assert.ok(textOf(row).includes("Failure"));
+});
+
+test("a history turn keeps the retry chain that recovered it", async () => {
+  const detail = await loadDetail();
+  const record = makeRecord({
+    status: "done",
+    answer: "current answer",
+    retry: null,
+    history: [
+      {
+        question: "first?",
+        answer: "first answer",
+        status: "done",
+        startedAt: 1,
+        retry: makeRetry({ retry: 1, state: "started" }),
+      },
+    ],
+  });
+  const tree = render(detail, record, translateWith(ZH));
+  const row = retryRow(tree);
+
+  assert.notEqual(row, null);
+  assert.equal(retryLabel(row), "第 1/5 次重试已开始");
+  // The current turn never retried, so its answer area has no retry row of its
+  // own; the only row belongs to the history turn.
+  assert.equal(find(tree, (node) => node.type === "details").length, 1);
 });

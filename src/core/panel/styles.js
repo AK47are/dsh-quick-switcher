@@ -385,6 +385,70 @@ export const STYLE = `
         font-size: 11px;
         line-height: 17px;
       }
+      .dqs-ask-retry {
+        margin: 0 0 10px;
+        color: var(--dsw-alias-label-tertiary);
+        font-size: var(--dsh-content-font-size-secondary, 13px);
+        line-height: calc(20px + var(--dsh-content-font-delta-secondary, 0px));
+      }
+      .dqs-ask-retry-summary {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        width: fit-content;
+        max-width: 100%;
+        padding: 2px 0;
+        color: inherit;
+        cursor: pointer;
+        list-style: none;
+        user-select: none;
+      }
+      .dqs-ask-retry-summary::-webkit-details-marker {
+        display: none;
+      }
+      .dqs-ask-retry-summary::after {
+        content: "";
+        flex: none;
+        width: 6px;
+        height: 6px;
+        margin-right: 2px;
+        border-bottom: 1.5px solid;
+        border-right: 1.5px solid;
+        transform: rotate(-45deg);
+        transition: transform 0.12s;
+      }
+      .dqs-ask-retry[open] .dqs-ask-retry-summary::after {
+        transform: rotate(45deg);
+      }
+      @media (hover: hover) {
+        .dqs-ask-retry-summary:hover {
+          color: var(--dsw-alias-label-secondary);
+        }
+      }
+      .dqs-ask-retry-summary:focus-visible {
+        outline: none;
+        text-decoration: underline;
+        text-decoration-thickness: 1px;
+        text-underline-offset: 4px;
+      }
+      .dqs-ask-retry-text {
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+      .dqs-ask-retry-details {
+        display: grid;
+        gap: 2px;
+        margin-top: 3px;
+        padding-left: 14px;
+        color: var(--dsw-alias-label-tertiary);
+        font-size: var(--dsh-content-font-size-secondary, 13px);
+        line-height: calc(18px + var(--dsh-content-font-delta-secondary, 0px));
+        overflow-wrap: anywhere;
+      }
+      .dqs-ask-retry-label {
+        margin-right: 4px;
+        color: var(--dsw-alias-label-secondary);
+      }
       .dqs-ask-answer {
         min-width: 0;
       }

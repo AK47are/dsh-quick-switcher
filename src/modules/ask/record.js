@@ -17,6 +17,18 @@ export const ASK_RECORD_LIMIT_DEFAULT_BYTES = 1024 * 1024;
 /** Statuses a stored record may carry; anything else is treated as corrupt. */
 export const ASK_STATUS_VALUES = new Set(["running", "done", "aborted", "error"]);
 
+/** Retry states a stored retry may carry; anything else is treated as corrupt. */
+export const ASK_RETRY_STATES = new Set(["scheduled", "started", "cancelled"]);
+
+/**
+ * Longest failure message kept inside a retry record.
+ *
+ * A provider can answer with an entire response body in the failure message.
+ * The retry row only needs a readable reason, and a bound keeps one failure
+ * from dominating the record file and the byte cap.
+ */
+export const ASK_RETRY_MESSAGE_MAX_CHARS = 2000;
+
 /** How many side questions may run at once, globally and per session. */
 export const ASK_MAX_CONCURRENT_DEFAULT = 10;
 export const ASK_MAX_CONCURRENT_LIMIT = 50;
@@ -79,6 +91,68 @@ export function normalizeAskChoice(value) {
 }
 
 /**
+ * Turn one persisted retry into the shape the host and the detail use, or null.
+ *
+ * A retry is one provider-policy decision: which attempt it is, the policy that
+ * admitted it, the wait it scheduled, the failure that triggered it, and where
+ * it stands. A malformed retry drops only itself; the record and its answer
+ * stay usable, because the retry row is diagnostic, not the answer.
+ */
+export function normalizeAskRetry(value) {
+  if (!isPlainObject(value)) return null;
+  const retry = value.retry;
+  if (!Number.isSafeInteger(retry) || retry < 1) return null;
+  const mode = value.mode === "normal" || value.mode === "always" ? value.mode : null;
+  if (mode === null) return null;
+  const maxRetries = mode === "normal" ? value.maxRetries : null;
+  if (mode === "normal" && (!Number.isSafeInteger(maxRetries) || maxRetries < 0)) return null;
+  const delayMs = value.delayMs;
+  if (!Number.isFinite(delayMs) || delayMs < 0) return null;
+  if (!ASK_RETRY_STATES.has(value.state)) return null;
+  const failure = isPlainObject(value.failure) ? value.failure : {};
+  const code = typeof failure.code === "string" ? failure.code : "";
+  const rawMessage = typeof failure.message === "string" ? failure.message : "";
+  const message =
+    rawMessage.length > ASK_RETRY_MESSAGE_MAX_CHARS
+      ? `${rawMessage.slice(0, ASK_RETRY_MESSAGE_MAX_CHARS)}…`
+      : rawMessage;
+  const scheduledAt =
+    typeof value.scheduledAt === "number" &&
+    Number.isFinite(value.scheduledAt) &&
+    value.scheduledAt >= 0
+      ? value.scheduledAt
+      : 0;
+  return {
+    retry,
+    mode,
+    maxRetries,
+    delayMs,
+    failure: { code, message },
+    state: value.state,
+    scheduledAt,
+  };
+}
+
+/**
+ * A retry that can no longer start.
+ *
+ * A scheduled retry only starts while its record is running. Once the record
+ * settles, stops, or is restored after a host restart, the wait is gone, and
+ * the row must say so instead of counting down forever. The function returns
+ * the same object when nothing changes so callers can skip a write.
+ */
+export function cancelledAskRetry(record) {
+  if (record?.retry?.state !== "scheduled") return record;
+  return { ...record, retry: { ...record.retry, state: "cancelled" } };
+}
+
+/** Read a retry with the state its owning record can still support. */
+function retryForStatus(retry, status) {
+  if (retry === null || status === "running" || retry.state !== "scheduled") return retry;
+  return { ...retry, state: "cancelled" };
+}
+
+/**
  * Turn one persisted history entry into a settled turn, or null.
  *
  * A turn is one question and the answer it received. Only the fields the
@@ -96,6 +170,7 @@ export function normalizeAskTurn(value) {
     typeof value.startedAt === "number" && Number.isFinite(value.startedAt) && value.startedAt >= 0
       ? value.startedAt
       : 0;
+  const status = value.status === "running" ? "aborted" : value.status;
   return {
     question,
     answer: typeof value.answer === "string" ? value.answer : "",
@@ -105,7 +180,8 @@ export function normalizeAskTurn(value) {
     effort: typeof value.effort === "string" ? value.effort : "",
     effortName: typeof value.effortName === "string" ? value.effortName : "",
     usage: isPlainObject(value.usage) ? value.usage : null,
-    status: value.status === "running" ? "aborted" : value.status,
+    retry: retryForStatus(normalizeAskRetry(value.retry), status),
+    status,
     error: typeof value.error === "string" ? value.error : null,
     atSeq:
       typeof value.atSeq === "number" && Number.isInteger(value.atSeq) && value.atSeq >= 0
@@ -132,6 +208,9 @@ export function askTurnOf(record) {
     effort: typeof record.effort === "string" ? record.effort : "",
     effortName: typeof record.effortName === "string" ? record.effortName : "",
     usage: isPlainObject(record.usage) ? record.usage : null,
+    // The retry chain belongs to the turn it recovered, so a follow-up moves it
+    // into the transcript with the answer instead of leaving it on the new turn.
+    retry: normalizeAskRetry(record.retry),
     status: record.status,
     error: typeof record.error === "string" ? record.error : null,
     atSeq:
@@ -238,6 +317,7 @@ export function normalizeAskRecord(value, { keepRunning = false } = {}) {
     effort: typeof value.effort === "string" ? value.effort : "",
     effortName: typeof value.effortName === "string" ? value.effortName : "",
     usage: isPlainObject(value.usage) ? value.usage : null,
+    retry: retryForStatus(normalizeAskRetry(value.retry), status),
     status,
     error: typeof value.error === "string" ? value.error : null,
     atSeq:
@@ -266,6 +346,7 @@ export function persistedAskTurn(turn) {
     effort: typeof turn.effort === "string" ? turn.effort : "",
     effortName: typeof turn.effortName === "string" ? turn.effortName : "",
     usage: isPlainObject(turn.usage) ? turn.usage : null,
+    retry: normalizeAskRetry(turn.retry),
     status: turn.status,
     error: typeof turn.error === "string" ? turn.error : null,
     atSeq:
@@ -302,6 +383,7 @@ export function persistedAskRecord(record) {
     effort: typeof record.effort === "string" ? record.effort : "",
     effortName: typeof record.effortName === "string" ? record.effortName : "",
     usage: isPlainObject(record.usage) ? record.usage : null,
+    retry: normalizeAskRetry(record.retry),
     status: record.status,
     error: typeof record.error === "string" ? record.error : null,
     atSeq:

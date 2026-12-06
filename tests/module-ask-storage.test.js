@@ -20,6 +20,7 @@ import {
   askRecordAtSeq,
   askRecordTitle,
   askTurnOf,
+  cancelledAskRetry,
 } from "../src/modules/ask/record.js";
 
 /** One complete stored record, with fields the writer must drop. */
@@ -43,6 +44,20 @@ function stored(overrides = {}) {
     startedAt: 1000,
     context: "pending card text",
     contextLabel: "Approval · Bash",
+    ...overrides,
+  };
+}
+
+/** One complete retry chain entry, matching what the host writes. */
+function retry(overrides = {}) {
+  return {
+    retry: 2,
+    mode: "normal",
+    maxRetries: 5,
+    delayMs: 1500,
+    failure: { code: "RATE_LIMIT", message: "slow down" },
+    state: "scheduled",
+    scheduledAt: 1000,
     ...overrides,
   };
 }
@@ -192,6 +207,79 @@ test("askTurnOf snapshots the live turn without request-time fields", () => {
   assert.equal(turn.atSeq, 4);
   assert.equal("history" in turn, false);
   assert.equal("context" in turn, false);
+});
+
+test("a retry chain round-trips through the writer and the reader", () => {
+  const before = normalizeAskRecord(stored({ status: "running", retry: retry() }), {
+    keepRunning: true,
+  });
+  const [after] = parseAskRecords(serializeAskRecords([before]), { keepRunning: true });
+  assert.deepEqual(after.retry, retry());
+  assert.equal(after.status, "running");
+  assert.match(serializeAskRecords([before]), /"retry":2/u);
+});
+
+test("a scheduled retry cannot outlive the record that scheduled it", () => {
+  const settled = normalizeAskRecord(stored({ status: "done", retry: retry() }));
+  assert.equal(settled.status, "done");
+  assert.equal(settled.retry.state, "cancelled");
+  // The rest of the chain stays readable: the cancel changes only the state.
+  assert.equal(settled.retry.retry, 2);
+  assert.equal(settled.retry.delayMs, 1500);
+  assert.equal(settled.retry.failure.code, "RATE_LIMIT");
+});
+
+test("a malformed retry drops only itself and leaves the answer usable", () => {
+  const record = normalizeAskRecord(
+    stored({
+      retry: retry({ retry: 0 }),
+      history: [{ question: "first", answer: "a", status: "done", startedAt: 1 }],
+    }),
+  );
+  assert.equal(record.retry, null);
+  assert.equal(record.answer, "because");
+  assert.equal(record.history.length, 1);
+});
+
+test("always mode keeps an infinite cap and normal mode requires its cap", () => {
+  const always = normalizeAskRecord(stored({ retry: retry({ mode: "always" }) }));
+  assert.equal(always.retry.mode, "always");
+  assert.equal(always.retry.maxRetries, null);
+  const missingCap = normalizeAskRecord(stored({ retry: retry({ maxRetries: null }) }));
+  assert.equal(missingCap.retry, null);
+  const unknownState = normalizeAskRecord(stored({ retry: retry({ state: "paused" }) }));
+  assert.equal(unknownState.retry, null);
+});
+
+test("a history turn carries the retry chain of the attempt it recovered", () => {
+  const turn = askTurnOf({ ...stored(), retry: retry({ state: "started" }) });
+  assert.equal(turn.retry.state, "started");
+  const record = normalizeAskRecord(
+    stored({
+      history: [
+        {
+          question: "first",
+          answer: "a",
+          status: "done",
+          startedAt: 1,
+          retry: retry(),
+        },
+      ],
+    }),
+  );
+  assert.equal(record.history[0].retry.state, "cancelled");
+});
+
+test("cancelledAskRetry replaces only a scheduled chain", () => {
+  const scheduled = { retry: retry() };
+  const cancelled = cancelledAskRetry(scheduled);
+  assert.notEqual(cancelled, scheduled);
+  assert.equal(cancelled.retry.state, "cancelled");
+
+  const started = { retry: retry({ state: "started" }) };
+  assert.equal(cancelledAskRetry(started), started);
+  const withoutRetry = stored();
+  assert.equal(cancelledAskRetry(withoutRetry), withoutRetry);
 });
 
 test("the reader keeps the usable subset, newest first, one record per id", () => {

@@ -39,6 +39,16 @@ function createAgent({ status = "idle", messages, contextWindow = 100_000 } = {}
   };
 }
 
+/** A valid policy with no retries, so host tests keep one attempt per question. */
+const NO_RETRY_POLICY = Object.freeze({
+  mode: "normal",
+  maxRetries: 0,
+  retryableCodes: ["RATE_LIMIT"],
+  initialDelayMs: 1,
+  maxDelayMs: 1,
+  jitterRatio: 0,
+});
+
 function createContext({ agent, llm, sessionController } = {}) {
   const routes = new Map();
   const agents = new Map();
@@ -47,6 +57,11 @@ function createContext({ agent, llm, sessionController } = {}) {
   const emitted = [];
   const home = mkdtempSync(join(tmpdir(), "dqs-ask-"));
   if (agent !== undefined) agents.set(agent.session.id, agent);
+  // The host always exposes `providerRetryPolicy`; the route tests only need a
+  // policy that admits no retry, so a failing chunk keeps its single-attempt
+  // meaning. The retry executor itself is covered by module-ask-jobs.
+  const hostLlm =
+    llm === undefined ? undefined : { providerRetryPolicy: () => NO_RETRY_POLICY, ...llm };
   const ctx = {
     effect(fn) {
       const cleanup = fn();
@@ -72,7 +87,7 @@ function createContext({ agent, llm, sessionController } = {}) {
       },
     },
     agents: { get: (id) => agents.get(id) },
-    llm,
+    llm: hostLlm,
     sessionController,
   };
   const emit = (name, payload) => {
@@ -309,6 +324,9 @@ test("the ask route creates a record and the channel carries its answer", async 
   assert.equal(record.status, "done");
   assert.equal(record.question, "why?");
   assert.equal(record.answer, "side answer");
+  // A new turn starts without a retry chain; the field is part of the record
+  // contract even when the first attempt never failed.
+  assert.equal(record.retry, null);
   assert.equal(record.provider, "p");
   assert.equal(record.model, "m");
   assert.equal(record.atSeq, 4);

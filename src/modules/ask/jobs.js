@@ -1,7 +1,15 @@
 /* Host-side side-question tasks and the single event channel they publish on. */
 
 import { ASK_EVENTS, UNLOADED_MESSAGE } from "./shared.js";
-import { askRecordTitle } from "./record.js";
+import { askRecordTitle, cancelledAskRetry } from "./record.js";
+import {
+  cancellableDelay,
+  planRetry,
+  readProviderRetryPolicy,
+  retryFailureOf,
+  retryFailureText,
+  retryStateOf,
+} from "./retry.js";
 
 /** Write rate while an answer streams; every chunk still lands in memory. */
 export const ASK_PERSIST_MS = 1000;
@@ -11,24 +19,6 @@ const SSE_HEARTBEAT_MS = 20000;
 
 /** How many settled summaries a reconnecting page gets to reconcile its cache. */
 const MAX_SETTLED_HISTORY = 64;
-
-/**
- * Read the failure out of one terminal finish chunk.
- *
- * `ctx.llm.stream` reports an adapter refusal as a finish chunk whose reason is
- * `{ kind: "error", failure: { code, message } }` instead of throwing, so the
- * job must translate it or the record would end as a successful empty answer.
- */
-function finishFailureOf(reason) {
-  if (reason === null || typeof reason !== "object") return null;
-  if (reason.kind !== "error") return null;
-  const failure = reason.failure;
-  const code = typeof failure?.code === "string" ? failure.code : "";
-  const detail = typeof failure?.message === "string" ? failure.message : "";
-  if (code === "" && detail === "") return "the model call failed";
-  if (detail === "") return `the model call failed (${code})`;
-  return code === "" ? detail : `${detail} (${code})`;
-}
 
 function messageOf(error) {
   return error instanceof Error ? error.message : String(error);
@@ -70,6 +60,37 @@ export function createAskJobs({
   /** @type {Map<string, object>} */
   const settled = new Map();
   let disposed = false;
+  const policyWarnings = new Set();
+
+  /**
+   * Read the provider policy once per start, warning once per problem.
+   *
+   * A missing method is how an older DSH build looks; the side question then
+   * keeps its historical single-attempt behavior. A policy that is present but
+   * unreadable or malformed is a real anomaly, so it must leave a log instead
+   * of silently dropping recovery. The set keeps a batch of questions from
+   * repeating the same line.
+   */
+  function providerPolicyOf(provider) {
+    return readProviderRetryPolicy(llm, provider, (problem, error) => {
+      if (policyWarnings.has(problem)) return;
+      policyWarnings.add(problem);
+      if (problem === "missing") {
+        log.warn?.(
+          "[dsh-quick-switcher:ask] this DSH build exposes no provider retry policy; side questions will not retry",
+        );
+      } else if (problem === "invalid") {
+        log.warn?.(
+          "[dsh-quick-switcher:ask] the provider retry policy is invalid; side questions will not retry",
+        );
+      } else {
+        log.warn?.(
+          "[dsh-quick-switcher:ask] could not read the provider retry policy; side questions will not retry",
+          error,
+        );
+      }
+    });
+  }
 
   function rememberSettled(record) {
     settled.delete(record.id);
@@ -203,9 +224,15 @@ export function createAskJobs({
     if (job.settled) return;
     job.settled = true;
     jobs.delete(job.record.id);
-    job.record.status = status;
-    job.record.error = error;
-    job.record.finishedAt = now();
+    // A retry that was only scheduled can never start once the record settles.
+    // Resetting the field here covers every settle path, including one that runs
+    // while the backoff timer is still pending.
+    job.record = cancelledAskRetry({
+      ...job.record,
+      status,
+      error,
+      finishedAt: now(),
+    });
     await flush(job);
     await trimToLimit(job);
     rememberSettled(job.record);
@@ -213,10 +240,19 @@ export function createAskJobs({
     emitSettled?.(settledSummary(job.record));
   }
 
+  /**
+   * Stream one side question, retrying the provider call under its own policy.
+   *
+   * The request is rebuilt from the same messages, provider, model, and level on
+   * every attempt: a retry recovers the request that failed, it does not re-read
+   * the session or the settings. A retryable failure discards the partial answer
+   * and reasoning before the wait, publishes the scheduled retry, waits
+   * cancellably, publishes the started state, and streams again.
+   */
   async function run(job) {
     const { record, selection } = job;
-    let failure = null;
-    try {
+    let retry = 0;
+    for (;;) {
       const options = {
         provider: selection.provider,
         model: selection.model,
@@ -227,40 +263,75 @@ export function createAskJobs({
       if (selection.reasoningEffort !== undefined) {
         options.reasoningEffort = selection.reasoningEffort;
       }
-      for await (const chunk of llm.stream(options)) {
-        if (job.settled) break;
-        if (chunk === null || typeof chunk !== "object") continue;
-        if (chunk.type === "text-delta" && typeof chunk.text === "string" && chunk.text !== "") {
-          record.answer += chunk.text;
-          broadcast({ type: ASK_EVENTS.delta, id: record.id, text: chunk.text });
-          persist(job, false);
-          continue;
+      let failure = null;
+      try {
+        for await (const chunk of llm.stream(options)) {
+          if (job.settled) return;
+          if (chunk === null || typeof chunk !== "object") continue;
+          if (chunk.type === "text-delta" && typeof chunk.text === "string" && chunk.text !== "") {
+            record.answer += chunk.text;
+            broadcast({ type: ASK_EVENTS.delta, id: record.id, text: chunk.text });
+            persist(job, false);
+            continue;
+          }
+          if (
+            chunk.type === "reasoning-delta" &&
+            typeof chunk.text === "string" &&
+            chunk.text !== ""
+          ) {
+            record.reasoning += chunk.text;
+            broadcast({ type: ASK_EVENTS.reasoning, id: record.id, text: chunk.text });
+            persist(job, false);
+            continue;
+          }
+          if (chunk.type === "usage") {
+            record.usage = chunk.usage ?? null;
+            persist(job, true);
+            broadcast({ type: ASK_EVENTS.record, record });
+            continue;
+          }
+          if (chunk.type === "finish") {
+            failure = retryFailureOf(chunk.reason);
+          }
         }
-        if (
-          chunk.type === "reasoning-delta" &&
-          typeof chunk.text === "string" &&
-          chunk.text !== ""
-        ) {
-          record.reasoning += chunk.text;
-          broadcast({ type: ASK_EVENTS.reasoning, id: record.id, text: chunk.text });
-          persist(job, false);
-          continue;
-        }
-        if (chunk.type === "usage") {
-          record.usage = chunk.usage ?? null;
-          persist(job, true);
-          broadcast({ type: ASK_EVENTS.record, record });
-          continue;
-        }
-        if (chunk.type === "finish") {
-          failure = finishFailureOf(chunk.reason);
-        }
+      } catch (error) {
+        if (job.settled || job.controller.signal.aborted) return;
+        await settle(job, "error", messageOf(error));
+        return;
       }
       if (job.settled) return;
-      await settle(job, failure === null ? "done" : "error", failure);
-    } catch (error) {
-      if (job.settled || job.controller.signal.aborted) return;
-      await settle(job, "error", messageOf(error));
+      if (failure === null) {
+        await settle(job, "done", null);
+        return;
+      }
+      const plan = planRetry({ policy: job.retryPolicy, failure, retry: retry + 1 });
+      if (plan === null) {
+        await settle(job, "error", retryFailureText(failure));
+        return;
+      }
+      retry = plan.retry;
+      // A failed attempt never becomes a partial answer: the official loop
+      // discards it, so the record clears the text and usage it had accumulated.
+      record.answer = "";
+      record.reasoning = "";
+      record.usage = null;
+      record.retry = retryStateOf({
+        plan,
+        policy: job.retryPolicy,
+        failure,
+        scheduledAt: now(),
+      });
+      // Durable before the wait: a crash during backoff must not lose the
+      // scheduled retry, and the client should see the state the file holds.
+      await flush(job);
+      if (job.settled) return;
+      broadcast({ type: ASK_EVENTS.record, record });
+      if (!(await cancellableDelay(plan.delayMs, job.controller.signal))) return;
+      if (job.settled) return;
+      record.retry = { ...record.retry, state: "started" };
+      await flush(job);
+      if (job.settled) return;
+      broadcast({ type: ASK_EVENTS.record, record });
     }
   }
 
@@ -273,6 +344,10 @@ export function createAskJobs({
       messages,
       selection,
       limit,
+      // Captured once, like the official prepared call: a retry must send the
+      // request the first attempt sent, even if provider settings change while
+      // the task is waiting out its backoff.
+      retryPolicy: providerPolicyOf(selection.provider),
       controller: new AbortController(),
       settled: false,
       persistAt: -Infinity,
@@ -289,8 +364,11 @@ export function createAskJobs({
     job.settled = true;
     jobs.delete(id);
     job.controller.abort(new Error("stopped by the user"));
-    job.record.status = "aborted";
-    job.record.finishedAt = now();
+    job.record = cancelledAskRetry({
+      ...job.record,
+      status: "aborted",
+      finishedAt: now(),
+    });
     await flush(job);
     await trimToLimit(job);
     rememberSettled(job.record);
@@ -306,8 +384,11 @@ export function createAskJobs({
       job.settled = true;
       jobs.delete(job.record.id);
       job.controller.abort(new Error(UNLOADED_MESSAGE));
-      job.record.status = "aborted";
-      job.record.finishedAt = now();
+      job.record = cancelledAskRetry({
+        ...job.record,
+        status: "aborted",
+        finishedAt: now(),
+      });
       pending.push(shouldPersist ? flush(job) : job.writes);
     }
     await Promise.all(pending);

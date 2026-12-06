@@ -657,6 +657,43 @@ test("the ask response does not erase deltas that arrived first", async () => {
   store.dispose();
 });
 
+test("the ask response does not erase a retry the channel published first", async () => {
+  const host = fakeHost();
+  const { store } = makeStore(host);
+  let release;
+  host.state.askGate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const created = store.ask("s1", "why?");
+  await tick();
+  host.state.emit({
+    type: ASK_EVENTS.record,
+    record: {
+      ...store.find(created.id),
+      answer: "",
+      reasoning: "",
+      usage: null,
+      retry: {
+        retry: 1,
+        mode: "normal",
+        maxRetries: 5,
+        delayMs: 500,
+        failure: { code: "RATE_LIMIT", message: "busy" },
+        state: "scheduled",
+        scheduledAt: 1000,
+      },
+    },
+  });
+  release();
+  await tick();
+
+  const record = store.find(created.id);
+  assert.equal(record.status, "running");
+  assert.equal(record.retry.state, "scheduled");
+  assert.equal(record.retry.retry, 1);
+  store.dispose();
+});
+
 test("the ask response does not revive a record that already settled", async () => {
   const host = fakeHost();
   const { store } = makeStore(host);

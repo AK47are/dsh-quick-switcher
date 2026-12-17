@@ -4,7 +4,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { apply } from "../index.js";
+import { apply, inject } from "../index.js";
 
 /** Two settled messages: a human prompt and one plain assistant reply. */
 function basicMessages() {
@@ -1266,4 +1266,35 @@ test("append refuses a missing record and a running one", async () => {
     question: "more?",
   });
   assert.equal(running.status, 409);
+});
+
+test("the host entry injects every service the registry reads from ctx", () => {
+  const { ctx: base, routes } = createContext({ agent: createAgent(), llm: {} });
+  const core = new Set(["effect", "on", "get", "emit", "provide"]);
+  const declared = new Set(inject);
+  // Cordis reads a service through a property getter that refuses undeclared
+  // names, so a service missing from inject aborts apply() before any host
+  // module registers. Rebuild that boundary here because the plain test ctx
+  // can never catch a forgotten declaration.
+  const strict = new Proxy(
+    { ...base, workingDirectory: { ensure: async () => "/tmp" } },
+    {
+      get(target, property, receiver) {
+        if (
+          typeof property === "string" &&
+          !declared.has(property) &&
+          !core.has(property)
+        ) {
+          throw new Error(`cannot get property "${property}" without inject`);
+        }
+        return Reflect.get(target, property, receiver);
+      },
+    },
+  );
+
+  apply(strict);
+  assert.ok(routes.has("/dsh-quick-switcher/ask/records"));
+  for (const property of ["webServer", "agents", "llm", "sessionController", "workingDirectory"]) {
+    assert.ok(declared.has(property), `${property} is missing from inject`);
+  }
 });

@@ -6,6 +6,7 @@ import { createPointerGate, getPointerBaseline } from "./pointer.js";
 import { digitRowIndex } from "./digit-jump.js";
 import { INPUT_MIN_HEIGHT, inputBoxMetrics, normalizeQueryInput } from "./input.js";
 import { CloseGlyph, RowView, SearchGlyph } from "./rows.js";
+import { anchorSelection } from "./selection.js";
 import { Hints } from "./hints.js";
 import { STYLE } from "./styles.js";
 import { viewTranslator } from "./view-translator.js";
@@ -327,6 +328,17 @@ export function SwitcherShell({
     setCaretRequest((value) => value + 1);
   }, [generation, seed]);
 
+  // A module may settle rows after the first render (a remote listing arrives,
+  // or a slot refreshes). Keep the caret on the row it was on when the query
+  // did not change, so rows inserted above it never steal the highlight. A
+  // query edit already chose its own first row and adopts that selection.
+  const selectionAnchor = React.useRef(null);
+  React.useEffect(() => {
+    const next = anchorSelection(selectionAnchor.current, rows, query, selected);
+    selectionAnchor.current = next.anchor;
+    if (next.selected !== selected) setSelected(next.selected);
+  }, [query, rows, selected]);
+
   React.useEffect(() => {
     if (selected >= rows.length) {
       setSelected(Math.max(0, rows.length - 1));
@@ -590,9 +602,9 @@ export function SwitcherShell({
         }),
       );
     }
-    if (view.note) {
-      children.push(h("div", { className: "dqs-empty", key: "note" }, view.note));
-    }
+  }
+  if (view.note) {
+    children.push(h("div", { className: "dqs-empty", key: "note" }, view.note));
   }
 
   const body = contentShown

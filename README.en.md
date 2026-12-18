@@ -1,6 +1,6 @@
 English | [中文](https://github.com/AK47are/dsh-quick-switcher/blob/main/README.md)
 
-Quick switcher turns one input box into the search surface for the whole DSH session: jump between sessions and workspaces, open or create a workspace from a directory path, run any application command, refill the prompt box from your history, open a main panel, preview workspace files, recover archived sessions, and ask a side question that stays out of the main conversation and keeps running, with follow-ups, in the host. It is keyboard first, and every mode can be switched off in Settings.
+Quick switcher turns one input box into the search surface for the whole DSH session: jump between sessions and workspaces, open or create a workspace from a directory path, run any application command, refill the prompt box from your history, open a main panel or a tab or plugin detail page inside Plugins, preview workspace files, recover archived sessions, and ask a side question that stays out of the main conversation and keeps running, with follow-ups, in the host. It is keyboard first, and every mode can be switched off in Settings.
 
 ![The command mode over a session page](https://raw.githubusercontent.com/AK47are/dsh-quick-switcher/main/.agents/docs/assets/overview.png)
 
@@ -15,7 +15,7 @@ Each mode is a list behind the same input box, and a trigger character at the st
 | `=` | Workspace path | subdirectories of a directory; Enter opens an existing workspace, or registers the directory and opens a new session |
 | `>`, `》` | Commands | every editable DSH application command, most recent first |
 | `!`, `！` | History | prompts you sent and answers you gave to question cards |
-| `#` | Main panels | Plugins, Automation tasks and any other full-page panel |
+| `#` | Pages | every main panel, Plugins contributed tab, official configuration item and plugin detail page; type to filter |
 | `@` | Files | files under the current session working directory |
 | `?`, `？`, `﹖`, `︖` | Side question | side-question records; the text after the mark is the question |
 | `~`, `～` | Archive | archived top-level sessions; Enter unarchives and opens, Shift+Enter only unarchives |
@@ -64,6 +64,9 @@ Press Ctrl+Shift+K to open the panel, or ⇧⌘K on macOS; Linux Web has no defa
 - "Quick switcher: Workspaces" opens the current workspace's scope directly; the switch in Workspaces settings sends it back to the workspace list
 - In the file mode, Enter previews the file in the right Sidebar and gives it focus, Shift+Enter previews and returns focus to the input, and Alt+I toggles git-ignored files
 - Settings can switch each mode on or off, and choose the mode a plain open lands on
+- Typing `#` lists every page by default: main panels such as Plugins, Automation tasks and other full-page panels, Plugins contributed tabs (Connectors, Discover), official configuration items (such as Subagent and web search) and plugin card detail pages. Plugin detail rows arrive asynchronously from the remote list after the three local groups; further typing filters the whole set. Child rows match only their own title, tab id, item id or package name, so `#插件` never unfolds every child page
+- A child row shows `插件 › its own id or package` below the title; while sitting on a Plugins tab, plugin detail page or official configuration item, "Current" marks the exact row and Enter on it only closes the switcher
+- Plugin detail pages cover installed non-official bundles (disabled ones included) and every official experimental or on-demand card the Plugins page shows; each open of `#` reads the plugin list once, and a failed read only drops the plugin detail group with a note at the bottom
 
 ![The module switches in Settings](https://raw.githubusercontent.com/AK47are/dsh-quick-switcher/main/.agents/docs/assets/settings-modules.png)
 
@@ -104,6 +107,8 @@ Apart from the model request a side question makes, the plugin sends nothing.
 - Upgrading from 1.6.0 needs the `=` mode's shortcut rebound, and the old side-question browser document is no longer imported
 - Side question needs a configured model provider
 - Several features read DSH internals, so a DSH release that renames them can break a mode until it is updated
+- `#` Plugins sub-pages require the `pluginNavigation` face of DSH 0.3.0-rc.2 or newer; older DSH lists main panels only. They also rely on `plugins.tab`, `plugins.item`, the navigation store held by the `main` slot entry keyed `plugins`, and hidden and desktop-only bundle lists that mirror the Plugins page; revisit these on DSH upgrades
+- Settings dialog sections (General, Models, Remote access) are not part of the `#` Pages mode; a plugin's own configuration is reached from its plugin detail page
 - Archived sessions never appear in the default and workspace lists, only in the `~` archive mode; blank drafts and subagent sessions never appear in any list; and browser-local state does not follow you to another browser
 - There is no completion notice while the page is closed; a background answer waits in the `?` list
 - Restarting the host interrupts running side questions; the record is marked stopped and keeps what arrived

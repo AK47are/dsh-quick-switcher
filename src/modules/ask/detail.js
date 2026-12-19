@@ -2,6 +2,7 @@
 
 import React from "react";
 import * as primitives from "@deepseek-ai/dsh-client-ui-primitives";
+import { ASK_DETAIL_STYLE } from "./detail-styles.js";
 import {
   canCopy,
   canFollowUp,
@@ -13,7 +14,6 @@ import {
   reasoningSummary,
   statusLabelKey,
 } from "./logic.js";
-import { retryFailureText } from "./retry.js";
 
 const h = React.createElement;
 
@@ -56,87 +56,163 @@ function retryMaximumOf(retry) {
     : String(retry.maxRetries);
 }
 
+/** Whole seconds a delay prints, rounded up the way official retry rows count. */
+function retrySeconds(milliseconds) {
+  return Math.max(1, Math.ceil(milliseconds / 1000));
+}
+
 /** Seconds left in a scheduled retry, never below one while the wait is open. */
 function retrySecondsLeft(retry, at) {
   const scheduledAt = retry.scheduledAt > 0 ? retry.scheduledAt : at;
-  return Math.max(1, Math.ceil((scheduledAt + retry.delayMs - at) / 1000));
-}
-
-/** The delay detail in seconds, keeping half-second precision for short waits. */
-function retryDelayText(retry, t) {
-  return t("askRetryDelayValue", { seconds: Number((retry.delayMs / 1000).toFixed(1)) });
+  return retrySeconds(scheduledAt + retry.delayMs - at);
 }
 
 /**
- * The retry chain for one turn, rendered like the chat panel's retry row.
+ * The failure reason the expanded retry row prints.
  *
- * A scheduled row counts down in whole seconds and shimmers while it waits; a
- * started or cancelled row keeps the final wording so a settled transcript can
- * explain why the answer was delayed. The details carry the scheduled delay and
- * the failure that admitted the retry, which is the pair a reader needs to tell
- * a rate limit from a transport error.
+ * The official retry row replaces the provider text for a handful of account,
+ * quota, and authentication codes with localized copy while transport and rate
+ * limit failures keep their raw message. Keeping the same mapping means one
+ * failure reads the same way in the chat panel and in a side question.
+ */
+function retryFailureReason(failure, t) {
+  const code = typeof failure?.code === "string" ? failure.code : "";
+  const message = typeof failure?.message === "string" ? failure.message : "";
+  if (code === "ACCOUNT_SIGNED_OUT") return t("askRetryFailureAccountSignedOut");
+  if (code === "INTERRUPTED") return t("askRetryFailureInterrupted");
+  if (code === "ACCOUNT_SIGN_IN_REQUIRED") return t("askRetryFailureAccountSignInRequired");
+  if (code === "QUOTA" || code === "ACCOUNT_QUOTA") return t("askRetryFailureQuota");
+  return code === "AUTH" ? t("askRetryFailureAuth") : message;
+}
+
+/**
+ * The leading glyph the official retry row shows.
+ *
+ * An empty model reply is a warning whatever the retry state says; otherwise a
+ * retry that finally failed switches from WiFi to offline. A DSH without the
+ * icon primitives still gets a text-only row instead of a missing component
+ * throwing inside the detail.
+ */
+function retryGlyph(retry, failed) {
+  const code = typeof retry.failure?.code === "string" ? retry.failure.code : "";
+  const glyph =
+    code === "EMPTY_RESPONSE"
+      ? primitives.IconWarningOutlineRegular
+      : failed
+        ? primitives.IconWifiOffOutlineRegular
+        : primitives.IconWifiOutlineRegular;
+  return glyph === undefined || glyph === null ? null : h(glyph);
+}
+
+/**
+ * The retry chain for one turn, rendered like the 0.3.0-rc.2 chat retry row.
+ *
+ * The row uses the official DisclosureRow primitive: a leading WiFi, WiFi-off,
+ * or warning glyph, the attempt title, a decorated dot, and the countdown in
+ * its own span. While the retry waits out its backoff or the next attempt is in
+ * flight, the row reads as retrying and shimmers; once the record settles it
+ * keeps the started or cancelled wording so the transcript still explains the
+ * delay. The expanded block prints the retry delay in milliseconds and the
+ * failure that admitted the retry, the pair a reader needs to tell a rate limit
+ * from a transport error. It never carries the official Inspect button because
+ * a side question keeps no request inspector record to open.
  *
  * The timestamp comes from the host record, so the countdown survives a page
  * reconnect in the middle of a backoff instead of restarting from the full
- * delay. The timer only runs while the state is scheduled; a settled row is a
- * static line.
+ * delay. The timer only runs while the retry is scheduled; a started or
+ * cancelled row keeps the scheduled delay in its progress span like the
+ * official row. `running` and `status` are the owning record's state: the
+ * former turns a started retry into the in-flight state, the latter decides
+ * whether a started retry ended in failure and shows the offline glyph.
  */
-export function AskRetryRow({ retry, t }) {
+export function AskRetryRow({ retry, running = false, status = "", t }) {
+  const [open, setOpen] = React.useState(false);
+  const toggle = React.useCallback(() => {
+    setOpen((value) => !value);
+  }, []);
   const [now, setNow] = React.useState(Date.now());
-  const isScheduled = retry.state === "scheduled";
+  const scheduled = retry.state === "scheduled";
   React.useEffect(() => {
-    if (!isScheduled) return;
+    if (!scheduled) return;
     const timer = setInterval(() => setNow(Date.now()), 250);
     return () => clearInterval(timer);
-  }, [isScheduled, retry.scheduledAt, retry.delayMs]);
+  }, [scheduled, retry.scheduledAt, retry.delayMs]);
 
   const maximum = retryMaximumOf(retry);
-  let label;
-  if (isScheduled) {
-    label = t("askRetryScheduled", {
-      seconds: retrySecondsLeft(retry, now),
-      retry: retry.retry,
-      maximum,
-    });
-  } else if (retry.state === "started") {
-    label = t("askRetryStarted", { retry: retry.retry, maximum });
-  } else {
-    label = t("askRetryCancelled");
-  }
-  const failure = retryFailureText(retry.failure);
+  const inFlight = retry.state === "started" && running === true;
+  const retrying = scheduled || inFlight;
+  const label = retrying
+    ? t("askRetryActive")
+    : retry.state === "cancelled"
+      ? t("askRetryCancelled")
+      : retry.state === "started"
+        ? t("askRetryStarted")
+        : t("askRetryScheduled");
+  const seconds = scheduled ? retrySecondsLeft(retry, now) : retrySeconds(retry.delayMs);
+  const statusText = t("askRetryStatus", {
+    label,
+    retry: retry.retry,
+    maximum,
+    seconds,
+  });
+  const title = t("askRetryTitle", { label, retry: retry.retry, maximum });
+  const remaining = t("askRetryCountdown", { seconds });
+  const failed = retry.state === "started" && status === "error";
+  const failure = retryFailureReason(retry.failure, t);
 
   return h(
-    "details",
+    "div",
     {
       className: "dqs-ask-retry",
-      "data-active": isScheduled || undefined,
+      "data-retry-row": "",
+      "data-active": retrying || undefined,
+      "data-failed": failed || undefined,
     },
     h(
-      "summary",
-      { className: "dqs-ask-retry-summary" },
-      h(
-        "span",
-        { className: "dqs-ask-retry-text", role: "status" },
-        h(primitives.TextShimmer, { active: isScheduled }, label),
-      ),
+      "span",
+      { className: "dqs-sr-only", role: "status", "aria-atomic": "true" },
+      statusText,
     ),
     h(
-      "div",
-      { className: "dqs-ask-retry-details" },
+      primitives.DisclosureRow,
+      {
+        icon: retryGlyph(retry, failed),
+        title,
+        rowClassName: "dqs-ask-retry-row",
+        leadingClassName: "dqs-ask-retry-leading",
+        titleClassName: "dqs-ask-retry-title",
+        running: retrying,
+        open,
+        expandable: true,
+        expandOnRowClick: true,
+        keepContentWhenOpen: true,
+        onToggle: toggle,
+        collapsedContent: [
+          h("span", {
+            key: "separator",
+            className: "dqs-ask-retry-separator",
+            "data-shimmer-decoration": true,
+            "aria-hidden": "true",
+          }),
+          h("span", { key: "progress", className: "dqs-ask-retry-progress" }, remaining),
+        ],
+      },
       h(
         "div",
-        null,
-        h("span", { className: "dqs-ask-retry-label" }, t("askRetryDelay")),
-        retryDelayText(retry, t),
+        { className: "dqs-ask-retry-details" },
+        h(
+          "div",
+          null,
+          h("span", { className: "dqs-ask-retry-label" }, t("askRetryDelay")),
+          t("askRetryDelayValue", { milliseconds: Math.round(retry.delayMs) }),
+        ),
+        h(
+          "div",
+          null,
+          h("span", { className: "dqs-ask-retry-label" }, t("askRetryFailure")),
+          failure,
+        ),
       ),
-      failure === ""
-        ? null
-        : h(
-            "div",
-            null,
-            h("span", { className: "dqs-ask-retry-label" }, t("askRetryFailure")),
-            failure,
-          ),
     ),
   );
 }
@@ -282,7 +358,12 @@ function askTurnElement(turn, t, labels, key, thinking) {
     ),
     turn.retry === null || turn.retry === undefined
       ? null
-      : h(AskRetryRow, { key: "retry", retry: turn.retry, t }),
+      : h(AskRetryRow, {
+          key: "retry",
+          retry: turn.retry,
+          status: turn.status,
+          t,
+        }),
     reasoning === ""
       ? null
       : AskThinkingBlock({
@@ -405,6 +486,11 @@ export function AskThinkingBlock({ text, running, open, onToggle, t, labels }) {
  *
  * Auto-follow only runs while the reader is already at the bottom. Scrolling up
  * to reread an earlier paragraph must not be undone by the next chunk.
+ *
+ * The component renders the ask module's own stylesheet beside the detail: the
+ * panel shell styles only its generic card chrome, while the detail body, retry
+ * row, thinking disclosure, and the footer that shares this open view all
+ * belong to this module.
  */
 export function AskDetail({ descriptor, instance, t }) {
   const id = descriptor?.props?.id ?? null;
@@ -552,61 +638,72 @@ export function AskDetail({ descriptor, instance, t }) {
   }
 
   return h(
-    "div",
-    {
-      className: "dqs-ask-detail",
-      ref: scrollRef,
-      tabIndex: 0,
-      role: "group",
-      "aria-label": t("askAnswerLabel"),
-      onScroll,
-    },
-    history.length === 0
-      ? null
-      : h(
-          "div",
-          { className: "dqs-ask-history" },
-          history.map((turn, index) => {
-            const key = historyTurnKey(turn, index);
-            return askTurnElement(turn, t, labels, `turn-${String(index)}`, {
-              open: openHistory.has(key),
-              onToggle: () => toggleHistoryThinking(key),
-            });
-          }),
-        ),
-    badges.length === 0
-      ? null
-      : h("div", { className: "dqs-ask-status" }, badges),
-    record.retry === null || record.retry === undefined
-      ? null
-      : h(AskRetryRow, { key: "retry", retry: record.retry, t }),
-    reasoning === ""
-      ? null
-      : AskThinkingBlock({
-          text: reasoning,
-          running,
-          open: thinkingOpen,
-          onToggle: toggleThinking,
-          t,
-          labels,
-        }),
+    React.Fragment,
+    null,
+    h("style", { key: "ask-detail-style" }, ASK_DETAIL_STYLE),
     h(
       "div",
       {
-        className: "dqs-ask-answer",
-        "aria-live": "polite",
-        "aria-busy": running ? "true" : "false",
+        className: "dqs-ask-detail",
+        ref: scrollRef,
+        tabIndex: 0,
+        role: "group",
+        "aria-label": t("askAnswerLabel"),
+        onScroll,
       },
-      body,
+      history.length === 0
+        ? null
+        : h(
+            "div",
+            { className: "dqs-ask-history" },
+            history.map((turn, index) => {
+              const key = historyTurnKey(turn, index);
+              return askTurnElement(turn, t, labels, `turn-${String(index)}`, {
+                open: openHistory.has(key),
+                onToggle: () => toggleHistoryThinking(key),
+              });
+            }),
+          ),
+      badges.length === 0
+        ? null
+        : h("div", { className: "dqs-ask-status" }, badges),
+      record.retry === null || record.retry === undefined
+        ? null
+        : h(AskRetryRow, {
+            key: "retry",
+            retry: record.retry,
+            running,
+            status: record.status,
+            t,
+          }),
+      reasoning === ""
+        ? null
+        : AskThinkingBlock({
+            text: reasoning,
+            running,
+            open: thinkingOpen,
+            onToggle: toggleThinking,
+            t,
+            labels,
+          }),
+      h(
+        "div",
+        {
+          className: "dqs-ask-answer",
+          "aria-live": "polite",
+          "aria-busy": running ? "true" : "false",
+        },
+        body,
+      ),
+      record.error === null
+        ? null
+        : h(
+            "div",
+            { className: "dqs-ask-error", role: "alert" },
+            h("div", { className: "dqs-ask-error-title" }, t("askFailed")),
+            h("div", null, record.error),
+          ),
     ),
-    record.error === null
-      ? null
-      : h(
-          "div",
-          { className: "dqs-ask-error", role: "alert" },
-          h("div", { className: "dqs-ask-error-title" }, t("askFailed")),
-          h("div", null, record.error),
-        ),
   );
 }
 

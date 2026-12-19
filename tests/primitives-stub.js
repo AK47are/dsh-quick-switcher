@@ -16,3 +16,9 @@ export const DisclosureRow = "DisclosureRow";
 export const TextShimmer = "TextShimmer";
 
 export const IconThinkOutlineRegular = "IconThinkOutlineRegular";
+
+export const IconWifiOutlineRegular = "IconWifiOutlineRegular";
+
+export const IconWifiOffOutlineRegular = "IconWifiOffOutlineRegular";
+
+export const IconWarningOutlineRegular = "IconWarningOutlineRegular";

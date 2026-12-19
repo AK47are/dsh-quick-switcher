@@ -9,6 +9,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
+import { STYLE as PANEL_STYLE } from "../src/core/panel/styles.js";
+import { ASK_DETAIL_STYLE } from "../src/modules/ask/detail-styles.js";
 
 /** Bundle the real detail module with the React and DSH primitive stubs. */
 async function loadDetail() {
@@ -89,20 +91,39 @@ function hasWaitingPlaceholder(tree) {
   return waitingRow(tree) !== null;
 }
 
-/** The retry disclosure row, or null when the record never retried. */
+/** The retry wrapper, or null when the record never retried. */
 function retryRow(tree) {
   return (
     find(
       tree,
-      (node) => node.type === "details" && node.props?.className === "dqs-ask-retry",
+      (node) => node.type === "div" && node.props?.className === "dqs-ask-retry",
     )[0] ?? null
   );
 }
 
-/** The visible status line inside one retry row. */
+/** The official DisclosureRow descriptor inside one retry wrapper. */
+function retryDisclosure(row) {
+  return find(row, (node) => node.type === "DisclosureRow")[0] ?? null;
+}
+
+/** The visible title line one retry row asks DisclosureRow to render. */
 function retryLabel(row) {
-  const shimmer = find(row, (node) => node.type === "TextShimmer")[0];
-  return shimmer?.children?.[0] ?? null;
+  return retryDisclosure(row)?.props?.title ?? null;
+}
+
+/** The countdown text in the row's decorated progress span. */
+function retryProgress(row) {
+  const progress = find(
+    retryDisclosure(row)?.props?.collapsedContent,
+    (node) => node?.props?.className === "dqs-ask-retry-progress",
+  )[0];
+  return progress?.children?.[0] ?? null;
+}
+
+/** The full sentence the hidden status span carries for screen readers. */
+function retryAnnouncement(row) {
+  const status = find(row, (node) => node.props?.role === "status")[0];
+  return status?.children?.[0] ?? null;
 }
 
 /** Every string the subtree renders, including the details values. */
@@ -130,12 +151,21 @@ const ZH = {
   askStatusAborted: "已中止",
   askStatusError: "出错",
   askWaiting: "正在分析请求…",
-  askRetryScheduled: "{seconds} 秒后重试（第 {retry}/{maximum} 次）",
-  askRetryStarted: "第 {retry}/{maximum} 次重试已开始",
-  askRetryCancelled: "重试已取消",
-  askRetryDelay: "延迟",
-  askRetryFailure: "失败",
-  askRetryDelayValue: "{seconds} 秒",
+  askRetryActive: "正在重试模型请求",
+  askRetryCancelled: "模型请求重试已取消",
+  askRetryStarted: "已重试模型请求",
+  askRetryScheduled: "等待重试模型请求",
+  askRetryStatus: "{label}（{retry}/{maximum}） · {seconds}s",
+  askRetryTitle: "{label}（{retry}/{maximum}）",
+  askRetryCountdown: "{seconds}s",
+  askRetryDelay: "重试延迟：",
+  askRetryFailure: "失败原因：",
+  askRetryDelayValue: "{milliseconds}毫秒",
+  askRetryFailureAuth: "API 密钥无效",
+  askRetryFailureAccountSignedOut: "任务已因退出 DeepSeek 登录而停止。",
+  askRetryFailureInterrupted: "DSH 进程在本轮完成前退出（例如被强制结束、崩溃或关闭超时），重新启动后本轮已中止。未完成的工具调用结果未知。",
+  askRetryFailureAccountSignInRequired: "请先登录 DeepSeek，并确认请求地址支持账号认证。",
+  askRetryFailureQuota: "当前请求的额度已用尽",
   askThinkingTitle: "思考",
   askEmptyAnswer: "没有返回内容",
   askTurnQuestion: "问：{question}",
@@ -162,12 +192,21 @@ const EN = {
   askStatusAborted: "Stopped",
   askStatusError: "Error",
   askWaiting: "Analyzing the request…",
-  askRetryScheduled: "Retrying in {seconds}s ({retry}/{maximum})",
-  askRetryStarted: "Retry {retry}/{maximum} started",
-  askRetryCancelled: "Retry cancelled",
-  askRetryDelay: "Delay",
-  askRetryFailure: "Failure",
-  askRetryDelayValue: "{seconds}s",
+  askRetryActive: "Retrying model request",
+  askRetryCancelled: "Model request retry cancelled",
+  askRetryStarted: "Retried model request",
+  askRetryScheduled: "Waiting to retry model request",
+  askRetryStatus: "{label} ({retry}/{maximum}) · {seconds}s",
+  askRetryTitle: "{label} ({retry}/{maximum})",
+  askRetryCountdown: "{seconds}s",
+  askRetryDelay: "Retry delay: ",
+  askRetryFailure: "Failure reason: ",
+  askRetryDelayValue: "{milliseconds}ms",
+  askRetryFailureAuth: "API key is invalid",
+  askRetryFailureAccountSignedOut: "Stopped because you signed out of DeepSeek.",
+  askRetryFailureInterrupted: "The DSH process exited before this turn finished (for example, it was killed, crashed, or timed out while shutting down), so the turn was closed when DSH restarted. Unfinished tool calls have unknown outcomes.",
+  askRetryFailureAccountSignInRequired: "Sign in to DeepSeek and ensure the request destination supports account authentication.",
+  askRetryFailureQuota: "Request quota exhausted.",
   askThinkingTitle: "Think",
   askEmptyAnswer: "No content returned",
   askTurnQuestion: "Ask: {question}",
@@ -263,6 +302,27 @@ test("a running answer renders through the shared Markdown renderer", async () =
     },
     footnotes: "脚注",
   });
+});
+
+test("the ask detail injects its own styles while the panel keeps only generic chrome", async () => {
+  const detail = await loadDetail();
+  const record = makeRecord({ status: "done", answer: "because", retry: null });
+  const tree = render(detail, record, translateWith(ZH));
+  const styles = find(tree, (node) => node.type === "style");
+
+  assert.equal(styles.length, 1);
+  assert.equal(styles[0].children?.[0], ASK_DETAIL_STYLE);
+  assert.ok(ASK_DETAIL_STYLE.includes(".dqs-ask-detail {"));
+  assert.ok(
+    ASK_DETAIL_STYLE.includes(".dqs-ask-retry [data-disclosure-row].dqs-ask-retry-row {"),
+  );
+  assert.ok(ASK_DETAIL_STYLE.includes(".dqs-ask-footer {"));
+  assert.ok(ASK_DETAIL_STYLE.includes("--dqs-surface: var(--dsw-alias-bg-overlay);"));
+  assert.ok(!ASK_DETAIL_STYLE.includes(".dqs-card {"));
+  assert.ok(!PANEL_STYLE.includes(".dqs-ask-"));
+  assert.ok(!PANEL_STYLE.includes("dqs-surface"));
+  assert.ok(PANEL_STYLE.includes(".dqs-card {"));
+  assert.ok(PANEL_STYLE.includes(".dqs-content {"));
 });
 
 test("a settled answer leaves the streaming pass", async () => {
@@ -642,43 +702,73 @@ test("the follow-up footer names Enter and Esc", async () => {
   );
 });
 
-test("a scheduled retry counts down and carries its delay and failure", async () => {
+test("a scheduled retry renders the official row and counts down", async () => {
   const detail = await loadDetail();
   const record = makeRecord({ answer: "", retry: makeRetry() });
   const tree = render(detail, record, translateWith(ZH));
   const row = retryRow(tree);
 
   assert.notEqual(row, null);
+  assert.equal(row.props["data-retry-row"], "");
   assert.equal(row.props["data-active"], true);
-  assert.equal(retryLabel(row), "3 秒后重试（第 2/5 次）");
-  const shimmer = find(row, (node) => node.type === "TextShimmer")[0];
-  assert.equal(shimmer.props.active, true);
+  assert.equal(row.props["data-failed"], undefined);
+  assert.equal(retryAnnouncement(row), "正在重试模型请求（2/5） · 3s");
+  const disclosure = retryDisclosure(row);
+  assert.equal(disclosure.props.title, "正在重试模型请求（2/5）");
+  assert.equal(disclosure.props.running, true);
+  assert.equal(disclosure.props.open, false);
+  assert.equal(disclosure.props.expandable, true);
+  assert.equal(disclosure.props.expandOnRowClick, true);
+  assert.equal(disclosure.props.keepContentWhenOpen, true);
+  assert.equal(disclosure.props.icon.type, "IconWifiOutlineRegular");
+  assert.equal(retryProgress(row), "3s");
+  const separator = find(
+    disclosure.props.collapsedContent,
+    (node) => node?.props?.className === "dqs-ask-retry-separator",
+  )[0];
+  assert.equal(separator.props["data-shimmer-decoration"], true);
+  assert.equal(separator.props["aria-hidden"], "true");
   // The retry row already explains the wait, so the generic waiting line is
   // not stacked under it.
   assert.equal(hasWaitingPlaceholder(tree), false);
 
   const strings = textOf(row);
-  assert.ok(strings.includes("延迟"));
-  assert.ok(strings.includes("3 秒"));
-  assert.ok(strings.includes("失败"));
-  assert.ok(strings.includes("busy (RATE_LIMIT)"));
+  assert.ok(strings.includes("重试延迟："));
+  assert.ok(strings.includes("3000毫秒"));
+  assert.ok(strings.includes("失败原因："));
+  assert.ok(strings.includes("busy"));
 });
 
-test("a started retry keeps its wording without a countdown", async () => {
+test("an in-flight retry keeps retrying until the record settles", async () => {
   const detail = await loadDetail();
-  const record = makeRecord({
+  const running = makeRecord({
     answer: "",
     status: "running",
     retry: makeRetry({ state: "started" }),
   });
-  const tree = render(detail, record, translateWith(ZH));
-  const row = retryRow(tree);
+  const runningTree = render(detail, running, translateWith(ZH));
+  let row = retryRow(runningTree);
 
   assert.notEqual(row, null);
-  assert.equal(row.props["data-active"], undefined);
-  assert.equal(retryLabel(row), "第 2/5 次重试已开始");
+  assert.equal(row.props["data-active"], true);
+  assert.equal(retryLabel(row), "正在重试模型请求（2/5）");
+  assert.equal(retryAnnouncement(row), "正在重试模型请求（2/5） · 3s");
+  assert.equal(retryProgress(row), "3s");
+  assert.equal(retryDisclosure(row).props.running, true);
   // A started retry waits for its first token like any other running attempt.
-  assert.ok(hasWaitingPlaceholder(tree));
+  assert.ok(hasWaitingPlaceholder(runningTree));
+
+  const settled = makeRecord({
+    answer: "because",
+    status: "done",
+    retry: makeRetry({ state: "started" }),
+  });
+  row = retryRow(render(detail, settled, translateWith(ZH)));
+  assert.equal(row.props["data-active"], undefined);
+  assert.equal(retryLabel(row), "已重试模型请求（2/5）");
+  assert.equal(retryAnnouncement(row), "已重试模型请求（2/5） · 3s");
+  assert.equal(retryProgress(row), "3s");
+  assert.equal(retryDisclosure(row).props.running, false);
 });
 
 test("a cancelled retry says so and keeps the failure detail", async () => {
@@ -691,8 +781,12 @@ test("a cancelled retry says so and keeps the failure detail", async () => {
   const row = retryRow(render(detail, record, translateWith(ZH)));
 
   assert.notEqual(row, null);
-  assert.equal(retryLabel(row), "重试已取消");
-  assert.ok(textOf(row).includes("busy (RATE_LIMIT)"));
+  assert.equal(retryLabel(row), "模型请求重试已取消（2/5）");
+  assert.equal(retryAnnouncement(row), "模型请求重试已取消（2/5） · 3s");
+  assert.equal(retryProgress(row), "3s");
+  assert.equal(retryDisclosure(row).props.running, false);
+  assert.equal(retryDisclosure(row).props.icon.type, "IconWifiOutlineRegular");
+  assert.ok(textOf(row).includes("busy"));
 });
 
 test("always mode prints the infinite cap", async () => {
@@ -702,7 +796,8 @@ test("always mode prints the infinite cap", async () => {
     retry: makeRetry({ mode: "always", maxRetries: null }),
   });
   const row = retryRow(render(detail, record, translateWith(ZH)));
-  assert.equal(retryLabel(row), "3 秒后重试（第 2/∞ 次）");
+  assert.equal(retryLabel(row), "正在重试模型请求（2/∞）");
+  assert.equal(retryAnnouncement(row), "正在重试模型请求（2/∞） · 3s");
 });
 
 test("the retry row follows the interface language", async () => {
@@ -710,9 +805,77 @@ test("the retry row follows the interface language", async () => {
   const record = makeRecord({ answer: "", retry: makeRetry() });
   const row = retryRow(render(detail, record, translateWith(EN)));
 
-  assert.equal(retryLabel(row), "Retrying in 3s (2/5)");
-  assert.ok(textOf(row).includes("Delay"));
-  assert.ok(textOf(row).includes("Failure"));
+  assert.equal(retryLabel(row), "Retrying model request (2/5)");
+  assert.equal(retryAnnouncement(row), "Retrying model request (2/5) · 3s");
+  assert.equal(retryProgress(row), "3s");
+  const strings = textOf(row);
+  assert.ok(strings.includes("Retry delay: "));
+  assert.ok(strings.includes("3000ms"));
+  assert.ok(strings.includes("Failure reason: "));
+  assert.ok(strings.includes("busy"));
+});
+
+test("a retry that finally failed shows the offline glyph and the official failure copy", async () => {
+  const detail = await loadDetail();
+  const record = makeRecord({
+    answer: "",
+    status: "error",
+    retry: makeRetry({
+      state: "started",
+      delayMs: 3000.6,
+      failure: { code: "AUTH", message: "invalid key" },
+    }),
+  });
+  const row = retryRow(render(detail, record, translateWith(ZH)));
+
+  assert.equal(retryLabel(row), "已重试模型请求（2/5）");
+  assert.equal(retryProgress(row), "4s");
+  assert.equal(row.props["data-failed"], true);
+  assert.equal(retryDisclosure(row).props.icon.type, "IconWifiOffOutlineRegular");
+  const strings = textOf(row);
+  assert.ok(strings.includes("3001毫秒"));
+  assert.ok(strings.includes("API 密钥无效"));
+  assert.ok(!strings.includes("invalid key"));
+});
+
+test("the retry row maps every localized official failure code", async () => {
+  const detail = await loadDetail();
+  const cases = [
+    ["ACCOUNT_SIGNED_OUT", "任务已因退出 DeepSeek 登录而停止。"],
+    ["INTERRUPTED", "DSH 进程在本轮完成前退出（例如被强制结束、崩溃或关闭超时），重新启动后本轮已中止。未完成的工具调用结果未知。"],
+    ["ACCOUNT_SIGN_IN_REQUIRED", "请先登录 DeepSeek，并确认请求地址支持账号认证。"],
+    ["QUOTA", "当前请求的额度已用尽"],
+    ["ACCOUNT_QUOTA", "当前请求的额度已用尽"],
+    ["AUTH", "API 密钥无效"],
+    ["RATE_LIMIT", "busy"],
+  ];
+  for (const [code, expected] of cases) {
+    const record = makeRecord({
+      answer: "",
+      status: "error",
+      retry: makeRetry({
+        state: "started",
+        failure: { code, message: code === "RATE_LIMIT" ? "busy" : "raw provider text" },
+      }),
+    });
+    const strings = textOf(retryRow(render(detail, record, translateWith(ZH))));
+    assert.ok(strings.includes(expected), code);
+    if (code !== "RATE_LIMIT") assert.ok(!strings.includes("raw provider text"), code);
+  }
+});
+
+test("an empty response retry uses the warning glyph", async () => {
+  const detail = await loadDetail();
+  const record = makeRecord({
+    answer: "",
+    status: "error",
+    retry: makeRetry({
+      state: "started",
+      failure: { code: "EMPTY_RESPONSE", message: "empty" },
+    }),
+  });
+  const row = retryRow(render(detail, record, translateWith(ZH)));
+  assert.equal(retryDisclosure(row).props.icon.type, "IconWarningOutlineRegular");
 });
 
 test("a history turn keeps the retry chain that recovered it", async () => {
@@ -735,8 +898,15 @@ test("a history turn keeps the retry chain that recovered it", async () => {
   const row = retryRow(tree);
 
   assert.notEqual(row, null);
-  assert.equal(retryLabel(row), "第 1/5 次重试已开始");
+  assert.equal(retryLabel(row), "已重试模型请求（1/5）");
+  assert.equal(retryDisclosure(row).props.running, false);
   // The current turn never retried, so its answer area has no retry row of its
   // own; the only row belongs to the history turn.
-  assert.equal(find(tree, (node) => node.type === "details").length, 1);
+  assert.equal(
+    find(
+      tree,
+      (node) => node.type === "div" && node.props?.className === "dqs-ask-retry",
+    ).length,
+    1,
+  );
 });

@@ -9,13 +9,13 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
+import * as reactHarness from "./react-effects-stub.js";
 import { STYLE as PANEL_STYLE } from "../src/core/panel/styles.js";
 import { ASK_DETAIL_STYLE } from "../src/modules/ask/detail-styles.js";
 
 /** Bundle the real detail module with the React and DSH primitive stubs. */
-async function loadDetail() {
+async function loadDetail(react = fileURLToPath(new URL("./react-stub.js", import.meta.url))) {
   const entry = fileURLToPath(new URL("../src/modules/ask/detail.js", import.meta.url));
-  const react = fileURLToPath(new URL("./react-stub.js", import.meta.url));
   const primitives = fileURLToPath(new URL("./primitives-stub.js", import.meta.url));
   const result = await build({
     entryPoints: [entry],
@@ -909,4 +909,42 @@ test("a history turn keeps the retry chain that recovered it", async () => {
     ).length,
     1,
   );
+});
+
+test("leaving follow-up mode returns focus from the locked input to the answer area", async () => {
+  const detail = await loadDetail(
+    fileURLToPath(new URL("./react-effects-stub.js", import.meta.url)),
+  );
+  reactHarness.__reset();
+  const record = makeRecord({ status: "done", answer: "because", retry: null });
+  const instance = makeInstance(record);
+  const props = (followUp) => ({
+    descriptor: { props: { id: record.id, followUp } },
+    instance,
+    t: translateWith(ZH),
+  });
+
+  reactHarness.__render(detail.AskDetail, props(false));
+  const mounted = reactHarness.__focused().length;
+  assert.equal(mounted, 1);
+  assert.equal(reactHarness.__focused()[0].className, "dqs-ask-detail");
+
+  // Entering follow-up mode gives the caret to the shared input, which the
+  // shell owns; the detail must not pull focus back while the mode is open.
+  reactHarness.__render(detail.AskDetail, props(true));
+  assert.equal(reactHarness.__focused().length, mounted);
+
+  // Enter confirms and Escape cancels both flip followUp back to false on this
+  // same mounted detail, so this transition covers both exits.
+  reactHarness.__render(detail.AskDetail, props(false));
+  assert.equal(reactHarness.__focused().length, mounted + 1);
+  assert.deepEqual(reactHarness.__focused().at(-1), {
+    className: "dqs-ask-detail",
+    options: { preventScroll: true },
+  });
+
+  // A later rerender with followUp already false leaves focus where the reader
+  // put it, including a locked input they clicked to place a caret on purpose.
+  reactHarness.__render(detail.AskDetail, props(false));
+  assert.equal(reactHarness.__focused().length, mounted + 1);
 });

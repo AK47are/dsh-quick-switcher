@@ -476,6 +476,24 @@ export function AskThinkingBlock({ text, running, open, onToggle, t, labels }) {
 }
 
 /**
+ * Move keyboard focus off the shared input and onto the answer area.
+ *
+ * The answer container is scrollable and focusable, so focusing it lets the
+ * browser's own arrow, page, home, and end keys scroll the answer, while the
+ * locked question input is left without a caret. `preventScroll` keeps the
+ * reader's current position; old engines without the options object still get
+ * a plain focus call.
+ */
+function focusAnswer(node) {
+  if (node === null) return;
+  try {
+    node.focus({ preventScroll: true });
+  } catch {
+    node.focus();
+  }
+}
+
+/**
  * The answer for one record.
  *
  * The scroll container itself is focusable: after the panel sends a question
@@ -494,6 +512,7 @@ export function AskThinkingBlock({ text, running, open, onToggle, t, labels }) {
  */
 export function AskDetail({ descriptor, instance, t }) {
   const id = descriptor?.props?.id ?? null;
+  const followUpMode = descriptor?.props?.followUp === true;
   const record = useAskRecord(instance, id);
   const answer = record === null ? "" : record.answer;
   const status = record === null ? "" : record.status;
@@ -541,14 +560,22 @@ export function AskDetail({ descriptor, instance, t }) {
   }, [history.length]);
 
   React.useEffect(() => {
-    const node = scrollRef.current;
-    if (node === null) return;
-    try {
-      node.focus({ preventScroll: true });
-    } catch {
-      node.focus();
-    }
+    focusAnswer(scrollRef.current);
   }, []);
+
+  // Confirming or cancelling a follow-up locks the shared input again without
+  // remounting this detail, so the mount effect above never runs a second time
+  // and the read-only textarea would keep focus and its caret. Returning focus
+  // to the answer area on the way out restores keyboard scrolling and the
+  // action letters. The ref remembers the previous mode so only a real
+  // follow-up exit moves focus; an unrelated re-render does not.
+  const wasFollowUp = React.useRef(followUpMode);
+  React.useEffect(() => {
+    const previous = wasFollowUp.current;
+    wasFollowUp.current = followUpMode;
+    if (!previous || followUpMode) return;
+    focusAnswer(scrollRef.current);
+  }, [followUpMode]);
 
   React.useEffect(() => {
     const node = scrollRef.current;

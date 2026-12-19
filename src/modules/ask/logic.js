@@ -54,6 +54,21 @@ export function askSuffixOf(query) {
 }
 
 /**
+ * Put one stored question back into a query that still resolves to ask.
+ *
+ * A prefix query normally carries the mark directly before the question.
+ * When the question itself starts with a compatibility mark, that would make
+ * two adjacent leading marks and change the mode to the side-question records
+ * list. One separator space keeps the leading mark part of the question; the
+ * input trimming in questionOf removes it when the follow-up is sent.
+ */
+function queryWithMark(question, shape) {
+  const text = typeof question === "string" ? question : "";
+  if (shape.isSuffix && askTriggerOf(text) === null) return `${text}${shape.mark}`;
+  return askTriggerOf(text) === null ? `${shape.mark}${text}` : `${shape.mark} ${text}`;
+}
+
+/**
  * Statuses that earn a badge in the list.
  *
  * A finished answer is the normal case and needs no label; running, stopped,
@@ -541,17 +556,11 @@ export function createAskView({ api, store, ui, actions }) {
   function back(panel) {
     if (followUpId !== null) {
       const record = store.find(followUpId);
-      const shape = followUpMark;
+      const shape = followUpMark ?? markOf(panel);
       followUpId = null;
       followUpMark = null;
       if (record !== null) {
-        panel.setQuery(
-          shape === null
-            ? queryFor(record.question, panel)
-            : shape.isSuffix
-              ? `${record.question}${shape.mark}`
-              : `${shape.mark}${record.question}`,
-        );
+        panel.setQuery(queryWithMark(record.question, shape));
       }
       panel.notify();
       return;
@@ -589,8 +598,7 @@ export function createAskView({ api, store, ui, actions }) {
    * form that was typed; a prefix mark stays in front, as before.
    */
   function queryFor(text, panel) {
-    const { mark, isSuffix } = markOf(panel);
-    return isSuffix ? `${text}${mark}` : `${mark}${text}`;
+    return queryWithMark(text, markOf(panel));
   }
 
   /**
@@ -642,9 +650,10 @@ export function createAskView({ api, store, ui, actions }) {
   /**
    * Enter the follow-up mode for one record.
    *
-   * The query is reseeded with the trigger alone, which keeps the same mode and
-   * the same detail on screen while giving the user a blank question. The
-   * caret is requested explicitly because the shell must not infer what an
+   * The query is reseeded with the trigger and one trailing space, which keeps
+   * the same mode and detail on screen while giving the user a blank question.
+   * The space stops a typed leading mark from forming the records trigger.
+   * The caret is requested explicitly because the shell must not infer what an
    * editable content view means.
    */
   function followUp(record, panel) {
@@ -652,8 +661,29 @@ export function createAskView({ api, store, ui, actions }) {
     followUpId = record.id;
     detailId = record.id;
     followUpMark = markOf(panel);
-    panel.setQuery(queryFor("", panel), { caret: "end" });
+    // The trailing space separates the unlocked trigger from the next typed
+    // character, so a follow-up that starts with a mark cannot form "??".
+    panel.setQuery(`${followUpMark.mark} `, { caret: "end" });
     panel.notify();
+  }
+
+  /**
+   * Open one existing record in the detail view.
+   *
+   * The records mode calls this after switching to the owning session. The
+   * query lands on the single-prefix ask view so the existing detail renderer
+   * and actions take over, and Esc returns to that session's local list.
+   */
+  function openRecord(record, panel) {
+    if (record === null || record === undefined || typeof record.id !== "string") return false;
+    if (store.find(record.id) === null) return false;
+    followUpId = null;
+    followUpMark = null;
+    detailId = record.id;
+    panel.setError(null);
+    panel.setQuery(queryWithMark(record.question, { mark: "?", isSuffix: false }));
+    panel.notify();
+    return true;
   }
 
   /**
@@ -859,6 +889,7 @@ export function createAskView({ api, store, ui, actions }) {
   return {
     view,
     followUp,
+    openRecord,
     reseed,
     getDetailId: () => detailId,
   };

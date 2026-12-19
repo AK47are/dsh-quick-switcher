@@ -633,7 +633,7 @@ test("the follow-up mode unlocks the input and sends on Enter", () => {
   const { view } = askViewOf({ store });
   view.view({ text: "" }, panel).rows[0].run();
   view.followUp(store.find("r1"), panel);
-  assert.deepEqual(panel.queries.at(-1), "?");
+  assert.deepEqual(panel.queries.at(-1), "? ");
   // The view asks for the caret explicitly; the shell does not infer it from
   // the content view's lock flag.
   assert.deepEqual(panel.queryOptions.at(-1), { caret: "end" });
@@ -654,6 +654,58 @@ test("the follow-up mode unlocks the input and sends on Enter", () => {
   const sent = view.view({ text: "" }, panel);
   assert.equal(sent.inputLocked, true);
   assert.deepEqual(sent.content, { kind: "ask", props: { id: "r1", followUp: false } });
+});
+
+test("a follow-up whose question starts with a mark keeps the ask mode", () => {
+  const store = fakeStore([
+    record("r1", { question: "why?", answer: "because", status: "done" }),
+  ]);
+  const panel = panelOf({ query: "?why?" });
+  const { view } = askViewOf({ store });
+  view.view({ text: "" }, panel).rows[0].run();
+  view.followUp(store.find("r1"), panel);
+  panel.query = "? ?and then";
+  const following = view.view({ text: "" }, panel);
+  assert.equal(following.keydown(press({ key: "Enter" }), panel), true);
+  assert.equal(store.appended.at(-1).question, "?and then");
+  assert.equal(panel.queries.at(-1), "? ?and then");
+});
+
+test("opening a stored question that starts with a mark keeps one leading trigger", () => {
+  const store = fakeStore([record("r1", { question: "？already", answer: "yes" })]);
+  const { view } = askViewOf({ store });
+  const panel = panelOf({ query: "？" });
+  view.view({ text: "" }, panel).rows[0].run();
+  assert.equal(panel.queries.at(-1), "？ ？already");
+  const detail = view.view({ text: "" }, panel);
+  assert.deepEqual(detail.content, { kind: "ask", props: { id: "r1", followUp: false } });
+  detail.keydown(press({ key: "Escape", keyCode: 27 }), panel);
+  assert.equal(panel.queries.at(-1), "？");
+});
+
+test("a suffix list also keeps a stored leading mark from forming a prefix pair", () => {
+  const store = fakeStore([record("r1", { question: "?legacy", answer: "yes" })]);
+  const { view } = askViewOf({ store });
+  const panel = panelOf({ query: "hello?" });
+  view.view({ text: "hello" }, panel).rows[1].run();
+  assert.equal(panel.queries.at(-1), "? ?legacy");
+  assert.deepEqual(view.view({ text: "hello" }, panel).content, {
+    kind: "ask",
+    props: { id: "r1", followUp: false },
+  });
+});
+
+test("openRecord hands a global handoff to the existing detail view", () => {
+  const store = fakeStore([record("r1", { question: "?leading", answer: "yes" })]);
+  const { view } = askViewOf({ store });
+  const panel = panelOf({ query: "??anything" });
+  assert.equal(view.openRecord(store.find("missing"), panel), false);
+  assert.equal(panel.queries.length, 0);
+  assert.equal(view.openRecord(store.find("r1"), panel), true);
+  assert.equal(panel.queries.at(-1), "? ?leading");
+  assert.equal(panel.errors.at(-1), null);
+  const detail = view.view({ text: "" }, panel);
+  assert.deepEqual(detail.content, { kind: "ask", props: { id: "r1", followUp: false } });
 });
 
 test("a bare trigger in follow-up mode sends nothing", () => {

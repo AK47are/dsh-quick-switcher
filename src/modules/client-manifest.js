@@ -3,6 +3,7 @@
 
 import archive from "./archive/client.js";
 import ask from "./ask/client.js";
+import askGlobal from "./ask-global/client.js";
 import commands from "./commands/client.js";
 import files from "./files/client.js";
 import history from "./history/client.js";
@@ -21,4 +22,5 @@ export const clientModules = [
   files,
   history,
   ask,
+  askGlobal,
 ];

@@ -350,6 +350,51 @@ test("the ask route creates a record and the channel carries its answer", async 
   assert.equal(events.at(-1).record.id, "ask-events");
 });
 
+test("the records route lists every session only when sessionId is omitted", async () => {
+  const { ctx, routes, agents } = createContext({
+    agent: createAgent(),
+    llm: {
+      stream: () =>
+        (async function* stream() {
+          yield { type: "finish", reason: "stop" };
+        })(),
+    },
+  });
+  const secondAgent = createAgent();
+  secondAgent.session = { ...secondAgent.session, id: "s2" };
+  agents.set("s2", secondAgent);
+  apply(ctx);
+  await askAndWait(routes, {
+    sessionId: "s1",
+    question: "first?",
+    recordId: "ask-all-first",
+  });
+  await askAndWait(routes, {
+    sessionId: "s2",
+    question: "second?",
+    recordId: "ask-all-second",
+  });
+
+  const handler = routes.get("/dsh-quick-switcher/ask/records");
+  const allResponse = createResponse();
+  await handler(getRequest("/dsh-quick-switcher/ask/records"), allResponse);
+  const all = bodyOf(allResponse);
+  assert.deepEqual(
+    all.records.map((record) => record.id).sort(),
+    ["ask-all-first", "ask-all-second"],
+  );
+  const onlySecond = await recordsOf(routes, "s2");
+  assert.deepEqual(
+    onlySecond.records.map((record) => record.id),
+    ["ask-all-second"],
+  );
+
+  const emptyResponse = createResponse();
+  await handler(getRequest("/dsh-quick-switcher/ask/records?sessionId="), emptyResponse);
+  assert.equal(emptyResponse.status, 400);
+  assert.equal(bodyOf(emptyResponse).error, "sessionId is required");
+});
+
 test("reasoning deltas land on the record and its own channel events", async () => {
   async function* stream() {
     yield { type: "reasoning-delta", text: "think " };

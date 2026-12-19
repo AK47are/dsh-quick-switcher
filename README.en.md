@@ -1,6 +1,6 @@
 English | [中文](https://github.com/AK47are/dsh-quick-switcher/blob/main/README.md)
 
-Quick switcher turns one input box into the search surface for the whole DSH session: jump between sessions and workspaces, open or create a workspace from a directory path, run any application command, refill the prompt box from your history, open a main panel or a tab or plugin detail page inside Plugins, preview workspace files, recover archived sessions, and ask a side question that stays out of the main conversation and keeps running, with follow-ups, in the host. It is keyboard first, and every mode can be switched off in Settings.
+Quick switcher turns one input box into the search surface for the whole DSH session: jump between sessions and workspaces, open or create a workspace from a directory path, run any application command, refill the prompt box from your history, open a main panel or a tab or plugin detail page inside Plugins, preview workspace files, recover archived sessions, ask a side question that stays out of the main conversation and keeps running, with follow-ups, in the host, and review side-question records from every workspace. It is keyboard first, and every mode can be switched off in Settings.
 
 ![The command mode over a session page](https://raw.githubusercontent.com/AK47are/dsh-quick-switcher/main/.agents/docs/assets/overview.png)
 
@@ -18,9 +18,10 @@ Each mode is a list behind the same input box, and a trigger character at the st
 | `#` | Pages | every main panel, Plugins contributed tab, official configuration item and plugin detail page; type to filter |
 | `@` | Files | files under the current session working directory |
 | `?`, `？`, `﹖`, `︖` | Side question | side-question records; the text after the mark is the question |
+| `??` or any two compatibility marks | Side question records | side questions from every openable workspace, with running work first and each group ordered by current-round start time |
 | `~`, `～` | Archive | archived top-level sessions; Enter unarchives and opens, Shift+Enter only unarchives |
 
-The side-question trigger also works at the end of the input, so `what changed?` asks a question while `@file?` still filters files. The other triggers only count at the very start; the command trigger also accepts the Chinese-punctuation `》`, the history trigger the fullwidth `！`, and the archive trigger the fullwidth `～`.
+Two adjacent marks from the side-question compatibility set at the start of the input belong to the side-question records mode; halfwidth and fullwidth marks can be mixed, for example `??`, `？？` or `?？`. Exactly two marks are consumed and the rest is a filter, so `??deploy` is a global filter rather than a question whose text starts with a question mark. To ask a question whose text starts with a question mark, leave one space after a single trigger, for example `? ?question`. One leading mark or a trailing mark still asks a side question: `what changed?` asks, `@file?` still filters files, and the question in `问题??` is `问题?`. The other triggers only count at the very start; the command trigger also accepts the Chinese-punctuation `》`, the history trigger the fullwidth `！`, and the archive trigger the fullwidth `～`.
 
 The "Quick switcher: Workspaces" command skips the workspace list and opens with "+Current workspace title " in the input. The current workspace is the one that owns the conversation the main view holds: a blank session counts, and a main panel covering it does not remove it. Without a current workspace, or with "Command opens the current workspace" turned off in Settings, the command falls back to the workspace list.
 
@@ -67,6 +68,9 @@ Press Ctrl+Shift+K to open the panel, or ⇧⌘K on macOS; Linux Web has no defa
 - Typing `#` lists every page by default: main panels such as Plugins, Automation tasks and other full-page panels, Plugins contributed tabs (Connectors, Discover), official configuration items (such as Subagent and web search) and plugin card detail pages. Plugin detail rows arrive asynchronously from the remote list after the three local groups; further typing filters the whole set. Child rows match only their own title, tab id, item id or package name, so `#插件` never unfolds every child page
 - A child row shows `插件 › its own id or package` below the title; while sitting on a Plugins tab, plugin detail page or official configuration item, "Current" marks the exact row and Enter on it only closes the switcher
 - Plugin detail pages cover installed non-official bundles (disabled ones included) and every official experimental or on-demand card the Plugins page shows; each open of `#` reads the plugin list once, and a failed read only drops the plugin detail group with a note at the bottom
+- Typing `??` lists side questions whose owning session still exists and is not archived, across every workspace. Running work leads; completed, stopped and failed records follow, each group newest current round first. Rows show the workspace, owning session title, relative time and any status label; an untitled session falls back to its short code and a missing workspace is marked "Unknown workspace"
+- Further typing in Side question records filters the first question, workspace title and path, owning session title and session ID with the whole-query fuzzy matcher. Answers and follow-up questions are not searched, and running work stays first. Choosing a row opens the owning session and hands it to the existing side-question detail; Esc there returns to that session's local `?` list
+- Side question records is an independent module that is on by default, with its own "Quick switcher: Side question records" command and default-mode entry. Turning only this module off makes `??text` ask the current session `?text` again; turning off Side questions leaves this module claiming `??` with an explanation, and it recovers when Side questions is turned back on
 
 ![The module switches in Settings](https://raw.githubusercontent.com/AK47are/dsh-quick-switcher/main/.agents/docs/assets/settings-modules.png)
 
@@ -113,6 +117,8 @@ Apart from the model request a side question makes, the plugin sends nothing.
 - There is no completion notice while the page is closed; a background answer waits in the `?` list
 - Restarting the host interrupts running side questions; the record is marked stopped and keeps what arrived
 - Side-question retries follow the provider configuration: normal mode has an attempt cap, while always mode keeps retrying until success, a stop, or plugin unload; closing the panel or the page does not stop it, and every retry is billed again
+- Side question records only lists records whose owning session exists and is not archived. Records from deleted sessions or currently archived sessions stay hidden; unarchiving the session brings them back, and there is no separate read-only view
+- Turning off the Side questions module leaves `??` claimed by Side question records with an explanation only. Both modules share the side-question model, concurrency, storage-cap preferences, local records and one live channel; no second data copy is stored
 
 ## Documentation
 

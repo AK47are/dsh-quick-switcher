@@ -40,6 +40,10 @@ export default defineModule("ask", (api) => {
     // the ask module.
     onActivity: (snapshot) => api.shared.store("ask.activity").publish(snapshot),
   });
+  // The records mode reads the same store and asks it to reopen an existing
+  // detail. Publishing from mount makes the side-question module's switch the
+  // availability boundary without adding a hard dependency to the registry.
+  const runtimeShared = api.shared.store("ask-runtime");
 
   // The settings control renders the cap, the readout of the live record list,
   // and the clear action, so it needs the store instance rather than a copy.
@@ -94,6 +98,13 @@ export default defineModule("ask", (api) => {
         reseed: (record, target) => view.reseed(record, target),
       });
       const view = createAskView({ api, store, ui, actions });
+      const runtime = Object.freeze({
+        store,
+        openRecord(recordId) {
+          return view.openRecord(store.find(recordId), panel);
+        },
+      });
+      runtimeShared.publish(runtime);
       const unsubscribe = store.subscribe(() => panel.notify());
       // A ui change must rebuild the shell's view too, not only the footer:
       // the keydown handler reads `isForking` from that same snapshot.
@@ -127,6 +138,7 @@ export default defineModule("ask", (api) => {
         dispose() {
           unsubscribe();
           unsubscribeUi();
+          if (runtimeShared.getSnapshot() === runtime) runtimeShared.publish(null);
           ui.dispose();
           // Closing the panel only releases this mount: the host task and the
           // record stay, and the store keeps them for the next visit.

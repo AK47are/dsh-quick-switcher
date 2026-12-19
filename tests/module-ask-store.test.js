@@ -202,7 +202,9 @@ function fakeHost() {
     }
     if (path.startsWith(ASK_RECORDS_PATH)) {
       const sessionId = new URL(path, "http://127.0.0.1").searchParams.get("sessionId");
-      const records = [...state.records.values()].filter((item) => item.sessionId === sessionId);
+      const records = [...state.records.values()].filter(
+        (item) => sessionId === null || item.sessionId === sessionId,
+      );
       const sessions = {};
       for (const item of state.records.values()) {
         if (item.status === "running") sessions[item.sessionId] = (sessions[item.sessionId] ?? 0) + 1;
@@ -522,6 +524,48 @@ test("refreshing keeps a live running answer instead of the slower host write", 
   );
   await store.refresh("s1");
   assert.equal(store.find("live").answer, "fresh");
+  store.dispose();
+});
+
+test("refreshAll merges every session and drops settled records the host no longer has", async () => {
+  const host = fakeHost();
+  const cache = fakeCache([
+    record("old-done", { status: "done", sessionId: "s1" }),
+    record("old-aborted", { status: "aborted", sessionId: "s2" }),
+    record("ghost", { status: "running", sessionId: "s3" }),
+    record("live-s1", { status: "running", sessionId: "s1", answer: "live" }),
+  ]);
+  const { store } = makeStore(host, { cache });
+  host.state.records.set(
+    "live-s1",
+    record("live-s1", { status: "running", sessionId: "s1", answer: "fresh" }),
+  );
+  host.state.records.set(
+    "live-s2",
+    record("live-s2", { status: "running", sessionId: "s2", answer: "stale" }),
+  );
+
+  await store.refreshAll();
+  assert.equal(store.find("old-done"), null);
+  assert.equal(store.find("old-aborted"), null);
+  assert.equal(store.find("ghost").status, "aborted");
+  assert.equal(store.find("live-s1").answer, "live");
+  assert.equal(store.find("live-s2").answer, "stale");
+  const listCall = host.state.calls.find((item) => item.path === ASK_RECORDS_PATH);
+  assert.ok(listCall !== undefined);
+  assert.equal(listCall.method, "GET");
+  store.dispose();
+});
+
+test("ensureAll throttles the cross-session list read", async () => {
+  const host = fakeHost();
+  const { store } = makeStore(host);
+  store.ensureAll();
+  await tick();
+  store.ensureAll();
+  await tick();
+  const reads = host.state.calls.filter((item) => item.path === ASK_RECORDS_PATH);
+  assert.equal(reads.length, 1);
   store.dispose();
 });
 

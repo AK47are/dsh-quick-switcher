@@ -39,6 +39,9 @@ export const ASK_PERSIST_MS = 1000;
 /** How often the panel re-asks the host for the session it is showing. */
 export const ASK_SESSION_REFRESH_MS = 1500;
 
+/** Map key for refreshing every session at once instead of one session id. */
+const ALL_SESSIONS = Symbol("all-sessions");
+
 function defaultNewId() {
   const uuid = globalThis.crypto?.randomUUID?.();
   if (typeof uuid === "string" && uuid !== "") return `ask-${uuid}`;
@@ -846,9 +849,12 @@ export function createAskStore({
     return null;
   }
 
-  async function doRefresh(sessionId) {
+  async function doRefresh(scope) {
+    const all = scope === ALL_SESSIONS;
     const response = await request(
-      `${ASK_RECORDS_PATH}?sessionId=${encodeURIComponent(sessionId)}`,
+      all
+        ? ASK_RECORDS_PATH
+        : `${ASK_RECORDS_PATH}?sessionId=${encodeURIComponent(scope)}`,
       { method: "GET" },
     );
     const payload = await payloadOf(response);
@@ -875,7 +881,11 @@ export function createAskStore({
     }
     for (let index = items.length - 1; index >= 0; index -= 1) {
       const record = items[index];
-      if (record.sessionId !== sessionId || seen.has(record.id) || pending.has(record.id)) {
+      if (
+        (!all && record.sessionId !== scope) ||
+        seen.has(record.id) ||
+        pending.has(record.id)
+      ) {
         continue;
       }
       if (record.status === "running") {
@@ -898,20 +908,28 @@ export function createAskStore({
     publishActivity();
   }
 
-  async function refresh(sessionId) {
-    if (typeof sessionId !== "string" || sessionId === "") return;
-    const running = refreshing.get(sessionId);
+  function refreshScope(scope) {
+    const running = refreshing.get(scope);
     if (running !== undefined) return running;
-    const task = doRefresh(sessionId)
+    const task = doRefresh(scope)
       .catch((error) => {
         console.error("[dsh-quick-switcher] side question refresh failed", error);
       })
       .finally(() => {
-        refreshing.delete(sessionId);
-        lastRefresh.set(sessionId, now());
+        refreshing.delete(scope);
+        lastRefresh.set(scope, now());
       });
-    refreshing.set(sessionId, task);
+    refreshing.set(scope, task);
     return task;
+  }
+
+  async function refresh(sessionId) {
+    if (typeof sessionId !== "string" || sessionId === "") return;
+    return refreshScope(sessionId);
+  }
+
+  function refreshAll() {
+    return refreshScope(ALL_SESSIONS);
   }
 
   function ensureSession(sessionId) {
@@ -919,6 +937,12 @@ export function createAskStore({
     const at = lastRefresh.get(sessionId) ?? -Infinity;
     if (now() - at < ASK_SESSION_REFRESH_MS) return;
     void refresh(sessionId);
+  }
+
+  function ensureAll() {
+    const at = lastRefresh.get(ALL_SESSIONS) ?? -Infinity;
+    if (now() - at < ASK_SESSION_REFRESH_MS) return;
+    void refreshAll();
   }
 
   function dispose() {
@@ -947,12 +971,14 @@ export function createAskStore({
       sessions: Object.fromEntries(counts.sessions),
     }),
     dispose,
+    ensureAll,
     ensureSession,
     entriesOf,
     find,
     fork,
     records: () => items.slice(),
     refresh,
+    refreshAll,
     regenerate,
     reset,
     runningCount,

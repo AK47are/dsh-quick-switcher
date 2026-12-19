@@ -11,6 +11,7 @@ import { STYLE as PANEL_STYLE } from "../src/core/panel/styles.js";
 import { createRegistry } from "../src/core/registry.js";
 import { createSettingsStore } from "../src/core/settings/store.js";
 import { buildSettingsModel } from "../src/core/settings/model.js";
+import { createSharedStores } from "../src/core/shared-store.js";
 
 /**
  * Load the real client manifest with a React stub.
@@ -59,6 +60,7 @@ async function loadClientModules() {
 function createHarness() {
   const calls = { commands: [], slots: [] };
   const active = { active: "zh" };
+  const shared = createSharedStores();
   const translator = createTranslator({
     locale: { getSnapshot: () => active, subscribe: () => () => {} },
     dictionaries: { zh: coreZh, en: coreEn },
@@ -113,6 +115,7 @@ function createHarness() {
     get: () => undefined,
     panel: panelApi,
     isModuleEnabled: () => true,
+    shared,
     findLabel: (language, moduleId, key) => translator.findIn(language, moduleId, key),
     effect: (callback) => {
       const dispose = callback();
@@ -121,7 +124,7 @@ function createHarness() {
     log: { info() {}, warn() {}, error() {} },
   });
 
-  return { registry, calls, settings, services, translator };
+  return { registry, calls, settings, services, translator, shared };
 }
 
 function panelOf(services) {
@@ -146,7 +149,7 @@ function panelOf(services) {
 
 test("the real client manifest registers every module and its contributions", async () => {
   const modules = await loadClientModules();
-  assert.equal(modules.length, 9);
+  assert.equal(modules.length, 10);
 
   const harness = createHarness();
   for (const definition of modules) {
@@ -165,11 +168,12 @@ test("the real client manifest registers every module and its contributions", as
       "files",
       "history",
       "ask",
+      "ask-global",
     ],
   );
   assert.deepEqual(
     harness.registry.modules().map((module) => module.order),
-    [10, 15, 20, 25, 30, 40, 50, 60, 70],
+    [10, 15, 20, 25, 30, 40, 50, 60, 70, 75],
   );
   assert.deepEqual(
     harness.registry.settingsGroups().map((entry) => entry.moduleId),
@@ -192,6 +196,7 @@ test("the real client manifest registers every module and its contributions", as
     "quickSwitcher.mode.files",
     "quickSwitcher.mode.history",
     "quickSwitcher.mode.ask",
+    "quickSwitcher.mode.ask-global",
   ]);
 
   // Every built-in module is reachable directly. A new module that forgets its
@@ -208,6 +213,7 @@ test("the real client manifest registers every module and its contributions", as
       ["files", "@"],
       ["history", "!"],
       ["ask", "?"],
+      ["ask-global", "??"],
     ],
   );
   assert.deepEqual(
@@ -218,6 +224,7 @@ test("the real client manifest registers every module and its contributions", as
     [
       ["archive", ["sessions"]],
       ["workspaces", ["sessions"]],
+      ["ask-global", ["ask"]],
     ],
   );
   for (const module of harness.registry.modules()) {
@@ -227,7 +234,11 @@ test("the real client manifest registers every module and its contributions", as
   const slots = harness.calls.slots.flatMap((entry) =>
     entry.list.map((slot) => slot.id),
   );
-  assert.deepEqual(slots, ["dsh-quick-switcher-sessions", "dsh-quick-switcher-history"]);
+  assert.deepEqual(slots, [
+    "dsh-quick-switcher-sessions",
+    "dsh-quick-switcher-history",
+    "dsh-quick-switcher-ask-global-origins",
+  ]);
 
   const panel = panelOf(harness.services);
   const mounted = harness.registry.mount(panel);
@@ -243,6 +254,12 @@ test("the real client manifest registers every module and its contributions", as
     ["？", "ask"],
     ["﹖", "ask"],
     ["︖", "ask"],
+    ["??", "ask-global"],
+    ["？？", "ask-global"],
+    ["?？", "ask-global"],
+    ["？？?", "ask-global"],
+    ["??why", "ask-global"],
+    ["??why?", "ask-global"],
     ["why?", "ask-suffix"],
     ["why？", "ask-suffix"],
     ["why﹖", "ask-suffix"],
@@ -258,6 +275,7 @@ test("the real client manifest registers every module and its contributions", as
     ["~why?", "archive"],
     ["～why?", "archive"],
     ["?why?", "ask"],
+    ["why??", "ask-suffix"],
   ];
   for (const [query, matcherId] of claims) {
     assert.equal(mounted.resolve(query).matcherId, matcherId, `query ${JSON.stringify(query)}`);
@@ -270,6 +288,8 @@ test("the real client manifest registers every module and its contributions", as
   assert.equal(suffixed.mode, "ask");
   assert.equal(suffixed.view.rows[0].key, "a:q");
   assert.equal(mounted.resolve("?why?").mode, "ask");
+  assert.equal(mounted.resolve("??why?").mode, "ask-global");
+  assert.equal(mounted.resolve("why??").matcherId, "ask-suffix");
   for (const module of harness.registry.modules()) {
     if (module.entry === null) continue;
     const expected = module.entry.mode ?? module.id;
@@ -311,6 +331,7 @@ test("the real client manifest registers every module and its contributions", as
     commands: ".dqs-command-aliases {",
     panels: ".dqs-panel-id {",
     files: ".dqs-file-row {",
+    "ask-global": ".dqs-ask-records-workspace {",
   };
   assert.equal(mounted.providers().length, 0);
   const styles = mounted.styles();
@@ -325,6 +346,29 @@ test("the real client manifest registers every module and its contributions", as
   assert.equal(typeof ask.instance.store.find, "function");
   assert.equal(typeof ask.instance.ui.getSnapshot, "function");
   assert.equal(typeof ask.instance.actions.copy, "function");
+  const runtimeStore = harness.shared.store("ask-runtime");
+  const runtime = runtimeStore.getSnapshot();
+  assert.equal(typeof runtime.store.find, "function");
+  assert.equal(typeof runtime.openRecord, "function");
+  assert.equal(harness.registry.setEnabled("ask", false), true);
+  mounted.sync();
+  assert.equal(runtimeStore.getSnapshot(), null);
+  const unavailable = mounted.resolve("??why");
+  assert.equal(unavailable.matcherId, "ask-global");
+  assert.equal(
+    unavailable.view.emptyText,
+    harness.translator.t("ask-global", "askRecordsModuleOff"),
+  );
+  assert.equal(harness.registry.setEnabled("ask", true), true);
+  mounted.sync();
+  assert.equal(typeof runtimeStore.getSnapshot().openRecord, "function");
+  assert.equal(harness.registry.setEnabled("ask-global", false), true);
+  mounted.sync();
+  const fallback = mounted.resolve("??why");
+  assert.equal(fallback.matcherId, "ask");
+  assert.equal(fallback.mode, "ask");
+  assert.equal(harness.registry.setEnabled("ask-global", true), true);
+  mounted.sync();
 
   const buildModel = () =>
     buildSettingsModel({
@@ -334,9 +378,9 @@ test("the real client manifest registers every module and its contributions", as
       tModule: (moduleId, key, params) => harness.translator.t(moduleId, key, params),
     });
   const model = buildModel();
-  assert.equal(model.modules.length, 9);
+  assert.equal(model.modules.length, 10);
   assert.equal(model.general.defaultMode.value, "sessions");
-  assert.equal(model.general.defaultMode.options.length, 9);
+  assert.equal(model.general.defaultMode.options.length, 10);
   assert.equal(model.general.defaultMode.warning, null);
   assert.deepEqual(
     model.groups.map((entry) => [entry.moduleId, entry.isEnabled]),
@@ -349,6 +393,10 @@ test("the real client manifest registers every module and its contributions", as
   );
   assert.deepEqual(
     model.modules.find((module) => module.id === "workspaces").warnings,
+    [],
+  );
+  assert.deepEqual(
+    model.modules.find((module) => module.id === "ask-global").warnings,
     [],
   );
 
@@ -368,7 +416,15 @@ test("the real client manifest registers every module and its contributions", as
     harness.translator.t(null, "settingsDefaultModeOff"),
   );
   assert.equal(harness.registry.setEnabled("sessions", true), true);
+  assert.equal(harness.registry.setEnabled("ask", false), true);
+  const askWarnings = buildModel().modules.find(
+    (module) => module.id === "ask-global",
+  ).warnings;
+  assert.equal(askWarnings.length, 1);
+  assert.match(askWarnings[0], /侧问/u);
+  assert.equal(harness.registry.setEnabled("ask", true), true);
 
   mounted.dispose();
+  assert.equal(runtimeStore.getSnapshot(), null);
   harness.registry.disposeAll();
 });

@@ -388,18 +388,23 @@ async function askRoute({ ctx, records, jobs, live, snapshots }, request, respon
   return sendJson(response, 200, { record });
 }
 
-/** List one session's records and the current running counts. */
+/**
+ * List one session's records, or all records when no session is named, along
+ * with the current running counts. The records mode uses the unfiltered list to
+ * show questions from every workspace without opening each session first.
+ */
 async function recordsRoute({ records, jobs }, request, response) {
   if (!requireMethod(request, response, "GET")) return;
   if (!requireOrigin(request, response)) return;
   const url = new URL(request.url ?? "/", "http://127.0.0.1");
+  const hasSession = url.searchParams.has("sessionId");
   const sessionId = url.searchParams.get("sessionId") ?? "";
-  if (sessionId === "") {
+  if (hasSession && sessionId === "") {
     return sendJson(response, 400, { error: "sessionId is required" });
   }
   await records.whenReady();
   return sendJson(response, 200, {
-    records: records.list(sessionId),
+    records: records.list(hasSession ? sessionId : undefined),
     counts: jobs.counts(),
   });
 }

@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { createTranslator } from "../src/core/i18n.js";
 import { en as coreEn, zh as coreZh } from "../src/core/i18n-keys.js";
+import { STYLE as PANEL_STYLE } from "../src/core/panel/styles.js";
 import { createRegistry } from "../src/core/registry.js";
 import { createSettingsStore } from "../src/core/settings/store.js";
 import { buildSettingsModel } from "../src/core/settings/model.js";
@@ -281,7 +282,45 @@ test("the real client manifest registers every module and its contributions", as
     .find((command) => command.id === "quickSwitcher.mode.sessions");
   assert.ok(sessionsCommand.aliases.includes("会话列表"));
   assert.ok(sessionsCommand.aliases.includes("Session list"));
+  for (const moved of [
+    ".dqs-workspace ",
+    ".dqs-workspace-path",
+    ".dqs-time-compact",
+    ".dqs-session-id",
+    ".dqs-file-row",
+    ".dqs-file-main",
+    ".dqs-file-location",
+    ".dqs-command-aliases",
+    ".dqs-panel-id",
+    ".dqs-create-label",
+  ]) {
+    assert.ok(!PANEL_STYLE.includes(moved), `core panel style still owns ${moved}`);
+  }
+  for (const generic of [
+    ".dqs-ellipsis",
+    ".dqs-time {",
+    ".dqs-create-main",
+    ".dqs-create-icon",
+    ".dqs-keycap",
+    ".dqs-sr-only",
+  ]) {
+    assert.ok(PANEL_STYLE.includes(generic), `core panel style lost generic ${generic}`);
+  }
+  const styleOwners = {
+    sessions: ".dqs-session-id {",
+    commands: ".dqs-command-aliases {",
+    panels: ".dqs-panel-id {",
+    files: ".dqs-file-row {",
+  };
   assert.equal(mounted.providers().length, 0);
+  const styles = mounted.styles();
+  assert.deepEqual(
+    styles.map((entry) => entry.moduleId),
+    Object.keys(styleOwners),
+  );
+  for (const entry of styles) {
+    assert.ok(entry.css.includes(styleOwners[entry.moduleId]), entry.moduleId);
+  }
   const ask = mounted.contentFor("ask");
   assert.equal(typeof ask.instance.store.find, "function");
   assert.equal(typeof ask.instance.ui.getSnapshot, "function");

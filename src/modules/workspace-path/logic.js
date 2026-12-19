@@ -244,7 +244,7 @@ export function createWorkspacePathRuntime({
       path: match.path,
       title: `${match.name}/`,
       positions: match.positions,
-      meta: [{ text: match.path, className: "dqs-workspace-path" }],
+      meta: [{ text: match.path, className: "dqs-ellipsis" }],
       badge: findWorkspace(match.path) === null ? null : api.t("workspacePathBadge"),
       run: commit(match.path),
     };
@@ -259,9 +259,7 @@ export function createWorkspacePathRuntime({
         target: true,
         path: directory,
         title: api.t("workspacePathExisting", { title: String(workspace.title ?? "") }),
-        meta: [{ text: directory, className: "dqs-workspace-path" }],
-        className: "dqs-create-row",
-        titleClassName: "dqs-create-label",
+        meta: [{ text: directory, className: "dqs-ellipsis" }],
         run: commit(directory),
       };
     }
@@ -270,9 +268,7 @@ export function createWorkspacePathRuntime({
       target: true,
       path: directory,
       title: api.t("workspacePathHere"),
-      meta: [{ text: directory, className: "dqs-workspace-path" }],
-      className: "dqs-create-row",
-      titleClassName: "dqs-create-label",
+      meta: [{ text: directory, className: "dqs-ellipsis" }],
       icon: "+",
       run: commit(directory),
     };
@@ -285,9 +281,7 @@ export function createWorkspacePathRuntime({
       target: true,
       path: directory,
       title: api.t("workspacePathCreateDirectory"),
-      meta: [{ text: directory, className: "dqs-workspace-path" }],
-      className: "dqs-create-row",
-      titleClassName: "dqs-create-label",
+      meta: [{ text: directory, className: "dqs-ellipsis" }],
       icon: "+",
       run: commit(directory, { needsMkdir: true }),
     };

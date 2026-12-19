@@ -76,7 +76,7 @@ function commandRow(overrides = {}) {
     meta: [],
     keys: ["Ctrl", "+", "Alt", "+", "N"],
     badge: "最近",
-    className: "dqs-command-row",
+    className: "dqs-example-row",
     ...overrides,
   };
 }

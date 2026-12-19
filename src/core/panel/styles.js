@@ -159,57 +159,8 @@ export const STYLE = `
         font-size: 12px;
         line-height: 16px;
       }
-      .dqs-workspace {
+      .dqs-ellipsis {
         overflow: hidden;
-        max-width: 45%;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-      .dqs-workspace-path {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-      /* A file row is one line: the name is the scan column and the location is
-         the credential that tells two same-named files apart. The row drops
-         below the two-line height so a page of results fits where the two-line
-         shape made the list scroll, and the location takes the tertiary color so
-         it never competes with a name that the query usually matched. */
-      .dqs-file-row {
-        min-height: 36px;
-      }
-      .dqs-file-main {
-        flex-direction: row;
-        align-items: baseline;
-        gap: 8px;
-      }
-      .dqs-file-main .dqs-title {
-        flex: 0 1 auto;
-        min-width: 0;
-      }
-      .dqs-file-main .dqs-meta {
-        flex: 1 1 auto;
-      }
-      .dqs-file-location {
-        flex: 0 1 auto;
-        min-width: 0;
-        overflow: hidden;
-        color: var(--dsw-alias-label-tertiary);
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-      .dqs-command-aliases {
-        flex: 1 1 auto;
-        min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-      .dqs-panel-id {
-        flex: 0 1 auto;
-        min-width: 0;
-        overflow: hidden;
-        color: var(--dsw-alias-label-tertiary);
         text-overflow: ellipsis;
         white-space: nowrap;
       }
@@ -234,21 +185,9 @@ export const STYLE = `
         height: 20px;
         padding: 0;
       }
-      .dqs-create-label {
-        color: var(--dsw-alias-label-primary);
-      }
       .dqs-time {
         flex: 0 0 auto;
         opacity: 0.8;
-      }
-      .dqs-time-compact {
-        color: var(--dsw-alias-label-tertiary);
-        opacity: 1;
-      }
-      .dqs-session-id {
-        flex: 0 0 auto;
-        color: var(--dsw-alias-label-tertiary);
-        font-variant-numeric: tabular-nums;
       }
       .dqs-status {
         display: flex;

@@ -11,6 +11,17 @@ import {
   resolveCommand,
 } from "./logic.js";
 
+/** Command-row modifiers owned by this module and injected while it is open. */
+const STYLE = `
+.dqs-command-aliases {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+`;
+
 export default defineModule("commands", (api) => {
   const recent = createRecentCommands();
   const store = createCommandStore({ shortcuts: api.services.shortcuts, recent });
@@ -68,7 +79,6 @@ export default defineModule("commands", (api) => {
           : [{ text: entry.aliasesText, className: "dqs-command-aliases" }],
       keys: entry.keys,
       badge: entry.isRecent ? api.t("recentBadge") : undefined,
-      className: "dqs-command-row",
       run() {
         run(entry, panel);
       },
@@ -110,10 +120,10 @@ export default defineModule("commands", (api) => {
       store.refresh();
       const unsubscribe = store.subscribe(() => panel.notify());
       return {
+        styles: [STYLE],
         matchers: [prefixMatcher(COMMAND_TRIGGERS, { id: "commands", priority: 10, view })],
         dispose: unsubscribe,
       };
     },
   };
 });
-

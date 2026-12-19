@@ -16,6 +16,18 @@ import {
   createPanelStore,
 } from "./logic.js";
 
+/** Page-row modifiers owned by this module and injected while it is open. */
+const STYLE = `
+.dqs-panel-id {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dsw-alias-label-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+`;
+
 /** The complete navigation face DSH exposes to other client plugins. */
 function hasPluginNavigation(value) {
   return (
@@ -360,7 +372,6 @@ export default defineModule("panels", (api) => {
                 ? []
                 : [{ text: entry.metaText, className: "dqs-panel-id" }],
             badge: current ? api.t("current") : undefined,
-            className: "dqs-panel-row",
             run() {
               if (current) {
                 panel.close();
@@ -404,6 +415,7 @@ export default defineModule("panels", (api) => {
       syncNavigationSubscription();
 
       return {
+        styles: [STYLE],
         matchers: [prefixMatcher("#", { id: "panels", priority: 10, view })],
         dispose() {
           if (disposed) return;

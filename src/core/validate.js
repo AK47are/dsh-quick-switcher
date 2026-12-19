@@ -365,7 +365,7 @@ function validateViews(moduleId, views) {
  */
 export function validateMount(moduleId, surface) {
   if (surface === undefined || surface === null) {
-    return { providers: [], matchers: [], dispose: null };
+    return { providers: [], styles: [], matchers: [], dispose: null };
   }
   if (!isPlainObject(surface)) fail(moduleId, "mount must return an object");
 
@@ -373,6 +373,18 @@ export function validateMount(moduleId, surface) {
   if (!Array.isArray(providers) || providers.some((provider) => typeof provider !== "function")) {
     fail(moduleId, "mount providers must be component functions");
   }
+
+  // Styles are static CSS strings owned by the module. Keep a copy so a later
+  // mutation of the array a module returned cannot change what the mounted
+  // panel injects, and reject empty values that would only add a dead style tag.
+  const styles = surface.styles ?? [];
+  if (
+    !Array.isArray(styles) ||
+    styles.some((style) => typeof style !== "string" || style.trim() === "")
+  ) {
+    fail(moduleId, "mount styles must be non-empty CSS strings");
+  }
+  const normalizedStyles = [...styles];
 
   const matchers = surface.matchers ?? [];
   if (!Array.isArray(matchers)) fail(moduleId, "mount matchers must be an array");
@@ -418,7 +430,13 @@ export function validateMount(moduleId, surface) {
   // Additional fields belong to the module: the shell passes the whole surface
   // to that module's providers and content renderers as `instance`, which is how
   // a detail component reaches its store and actions.
-  return { ...surface, providers, matchers: normalizedMatchers, dispose: dispose ?? null };
+  return {
+    ...surface,
+    providers,
+    styles: normalizedStyles,
+    matchers: normalizedMatchers,
+    dispose: dispose ?? null,
+  };
 }
 
 function validateDescriptor(moduleId, matcherId, value, field) {

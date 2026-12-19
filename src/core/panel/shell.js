@@ -648,8 +648,17 @@ export function SwitcherShell({
         h("div", { key: "count", className: "dqs-count" }, view.count),
       ];
 
+  // Module-owned rules follow the generic panel stylesheet in module order.
+  // They exist only while their module is enabled and this panel is mounted.
+  const moduleStyles = mounted
+    .styles()
+    .map((entry, index) =>
+      h("style", { key: `module-style:${entry.moduleId}:${index}` }, entry.css),
+    );
+
   const cardChildren = [
     h("style", { key: "style" }, STYLE),
+    ...moduleStyles,
     h("div", { key: "title", className: "dqs-sr-only", id: titleId }, t("title")),
     h(
       "div",

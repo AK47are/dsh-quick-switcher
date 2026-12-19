@@ -572,6 +572,24 @@ export function createRegistry(deps = {}) {
       return next;
     }
 
+    /**
+     * Module-owned stylesheets enabled in this mount, in module order.
+     *
+     * A disabled module's surface is not mounted, so its CSS disappears with
+     * its providers and matchers; the shell injects each entry beside the
+     * generic panel stylesheet.
+     */
+    function styles() {
+      const next = [];
+      for (const record of sortedRecords()) {
+        if (record.isEnabled !== true) continue;
+        const entry = mounted.get(record.id);
+        if (entry === undefined || entry.surface === null) continue;
+        for (const css of entry.surface.styles) next.push({ moduleId: record.id, css });
+      }
+      return next;
+    }
+
     function contentFor(kind) {
       const entry = views.get(kind);
       if (entry === undefined) return null;
@@ -608,7 +626,7 @@ export function createRegistry(deps = {}) {
     }
 
     sync();
-    return { sync, resolve, providers, contentFor, matchers, dispose };
+    return { sync, resolve, providers, styles, contentFor, matchers, dispose };
   }
 
   function disposeAll() {

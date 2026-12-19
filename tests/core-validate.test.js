@@ -314,18 +314,22 @@ test("views must name a content or footer component per kind", () => {
   assert.throws(() => validateSpec("alpha", { views: { ask: { content: 1 } } }), /component/);
 });
 
-test("a mount keeps providers, matchers and dispose and rejects bad shapes", () => {
+test("a mount keeps providers, styles, matchers and dispose and rejects bad shapes", () => {
   const match = () => ({});
   const view = () => viewOf();
+  const styles = [".alpha { color: red; }"];
   const surface = validateMount("alpha", {
     providers: [() => null],
+    styles,
     matchers: [
       { id: "alpha", priority: 2, match, view },
       { id: "alpha-suffix", priority: 1, mode: "alpha", match, view },
     ],
     dispose() {},
   });
+  styles.push(".late { color: blue; }");
   assert.equal(surface.providers.length, 1);
+  assert.deepEqual(surface.styles, [".alpha { color: red; }"]);
   assert.equal(surface.matchers[0].priority, 2);
   assert.equal(surface.matchers[0].mode, "alpha");
   assert.equal(surface.matchers[1].id, "alpha-suffix");
@@ -334,10 +338,14 @@ test("a mount keeps providers, matchers and dispose and rejects bad shapes", () 
 
   assert.deepEqual(validateMount("alpha", undefined), {
     providers: [],
+    styles: [],
     matchers: [],
     dispose: null,
   });
   assert.throws(() => validateMount("alpha", { providers: [null] }), /providers/);
+  assert.throws(() => validateMount("alpha", { styles: ".alpha {}" }), /styles/);
+  assert.throws(() => validateMount("alpha", { styles: [""] }), /styles/);
+  assert.throws(() => validateMount("alpha", { styles: [1] }), /styles/);
   assert.throws(
     () => validateMount("alpha", { matchers: [{ id: "a", match, view }, { id: "a", match, view }] }),
     /declared twice/,

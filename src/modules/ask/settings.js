@@ -140,11 +140,6 @@ const STYLE = `
   font-size: 12px;
   line-height: 18px;
 }
-.dqs-ask-over {
-  color: var(--dsw-alias-state-error-primary);
-  font-size: 12px;
-  line-height: 18px;
-}
 .dqs-ask-invalid {
   color: var(--dsw-alias-state-error-primary);
 }

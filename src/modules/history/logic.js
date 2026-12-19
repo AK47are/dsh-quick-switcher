@@ -312,7 +312,6 @@ export function createHistoryView({ api, store, draftAtOpen }) {
         title: previewPrompt(draft),
         meta: [],
         badge: api.t("historyDraftBadge"),
-        className: "dqs-history-row",
         run: frozen ? undefined : () => applyText(draft),
       });
     }
@@ -326,7 +325,6 @@ export function createHistoryView({ api, store, draftAtOpen }) {
         positions,
         meta,
         badge: badgeOf(entry, api.t),
-        className: "dqs-history-row",
         run: frozen ? undefined : () => applyText(entry.text),
       });
     }
@@ -340,7 +338,6 @@ export function createHistoryView({ api, store, draftAtOpen }) {
         icon: "↑",
         title: loading ? api.t("historyLoading") : api.t("historyLoadEarlier"),
         meta: [],
-        className: "dqs-history-more",
         run: loading ? undefined : loadOlder,
       });
     }

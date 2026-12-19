@@ -7,6 +7,41 @@ import { fileAddress, normalizeLocation, splitFilePath, splitQuery } from "./pat
 import { focusSidebarPane } from "./rightbar.js";
 import { IGNORED_PATH } from "./shared.js";
 
+/**
+ * File-row modifiers owned by this module.
+ *
+ * A file row is one line: the name is the scan column and the location is the
+ * credential that tells two same-named files apart. The row drops below the
+ * two-line height so a page of results fits where the two-line shape made the
+ * list scroll, and the location takes the tertiary color so it never competes
+ * with a name that the query usually matched.
+ */
+const STYLE = `
+.dqs-file-row {
+  min-height: 36px;
+}
+.dqs-file-main {
+  flex-direction: row;
+  align-items: baseline;
+  gap: 8px;
+}
+.dqs-file-main .dqs-title {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.dqs-file-main .dqs-meta {
+  flex: 1 1 auto;
+}
+.dqs-file-location {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dsw-alias-label-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+`;
+
 /** A panel search runs on every keystroke; the Host index only needs the settled text. */
 const DEBOUNCE_MS = 120;
 
@@ -437,6 +472,7 @@ export default defineModule("files", (api) => {
       }
 
       return {
+        styles: [STYLE],
         matchers: [
           prefixMatcher("@", {
             id: "files",

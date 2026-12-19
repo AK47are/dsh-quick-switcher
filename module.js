@@ -261,6 +261,7 @@ export function suffixMatcher(suffix, options) {
 /**
  * @typedef {object} ModuleMount
  * @property {Function[]} [providers]
+ * @property {string[]} [styles] static CSS owned by the module, injected while it is enabled and the panel is open
  * @property {Matcher[]} [matchers]
  * @property {() => void} [dispose]
  *

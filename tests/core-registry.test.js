@@ -96,6 +96,7 @@ function registerModule(registry, id, options = {}) {
     order = 100,
     matchers = [],
     providers = [],
+    styles = [],
     views,
     dispose,
     delay = false,
@@ -106,7 +107,7 @@ function registerModule(registry, id, options = {}) {
       views,
       mount: () => {
         if (delay) return undefined;
-        return { providers, matchers, dispose };
+        return { providers, styles, matchers, dispose };
       },
     })),
   );
@@ -398,6 +399,24 @@ test("providers follow module order and content lookups carry the mounted instan
   assert.equal(typeof content.renderer.content, "function");
   assert.ok(content.instance !== null);
   assert.equal(mounted.contentFor("missing"), null);
+});
+
+test("module styles follow module order and leave with a disabled or closed mount", () => {
+  const { registry } = createHarness();
+  registerModule(registry, "late", { order: 20, styles: [".late {}"] });
+  registerModule(registry, "early", { order: 10, styles: [".early {}", ".early-2 {}"] });
+  const mounted = registry.mount(panelOf());
+  assert.deepEqual(mounted.styles(), [
+    { moduleId: "early", css: ".early {}" },
+    { moduleId: "early", css: ".early-2 {}" },
+    { moduleId: "late", css: ".late {}" },
+  ]);
+
+  assert.equal(registry.setEnabled("early", false), true);
+  assert.deepEqual(mounted.styles(), [{ moduleId: "late", css: ".late {}" }]);
+
+  mounted.dispose();
+  assert.deepEqual(mounted.styles(), []);
 });
 
 test("a module registered while the panel is open joins the mounted surface", () => {

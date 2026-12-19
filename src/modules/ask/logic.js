@@ -626,7 +626,6 @@ export function createAskView({ api, store, ui, actions }) {
       title: askRecordTitle(record),
       meta: time === "" ? [] : [{ text: time, className: "dqs-time" }],
       badge: labelKey === null ? null : api.t(labelKey),
-      className: "dqs-ask-row",
       run() {
         followUpId = null;
         followUpMark = null;
@@ -803,7 +802,6 @@ export function createAskView({ api, store, ui, actions }) {
           : running > 0
             ? [{ text: api.t("askBusy") }]
             : [],
-        className: "dqs-ask-row",
         run:
           atCap === true
             ? undefined
@@ -865,4 +863,3 @@ export function createAskView({ api, store, ui, actions }) {
     getDetailId: () => detailId,
   };
 }
-

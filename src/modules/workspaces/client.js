@@ -182,9 +182,8 @@ export default defineModule("workspaces", (api) => {
           key: `w:${entry.workspaceId}`,
           title: entry.title,
           positions,
-          meta: [{ text: entry.path, className: "dqs-workspace-path" }],
+          meta: [{ text: entry.path, className: "dqs-ellipsis" }],
           trailing: api.t("count", { count: entry.count }),
-          className: "dqs-workspace-row",
           run() {
             panel.setQuery(remember(entry), {
               selectedKey: scopeStartKey(entry),
@@ -239,8 +238,6 @@ export default defineModule("workspaces", (api) => {
             action: true,
             icon: "+",
             title: api.t("newSession"),
-            titleClassName: "dqs-create-label",
-            className: "dqs-create-row",
             meta: [],
             run() {
               startSession(panel, workspace.workspaceId);

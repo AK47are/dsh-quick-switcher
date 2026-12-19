@@ -11,6 +11,25 @@ import { createSessionsPresenter } from "./presenter.js";
 import { createSessionRow } from "./row.js";
 import { createSessionsView } from "./view.js";
 
+/** Row modifiers owned by the sessions module and injected while it is open. */
+const STYLE = `
+.dqs-workspace {
+  overflow: hidden;
+  max-width: 45%;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dqs-time-compact {
+  color: var(--dsw-alias-label-tertiary);
+  opacity: 1;
+}
+.dqs-session-id {
+  flex: 0 0 auto;
+  color: var(--dsw-alias-label-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+`;
+
 export default defineModule("sessions", (api) => {
   const access = createAccessStore();
   const shared = api.shared.store("session-data");
@@ -78,6 +97,7 @@ export default defineModule("sessions", (api) => {
     mount(panel) {
       const unsubscribe = shared.subscribe(() => panel.notify());
       return {
+        styles: [STYLE],
         matchers: [
           // The catch-all list must never outrank a module that declares a
           // trigger, including an external module with the default priority.
@@ -88,4 +108,3 @@ export default defineModule("sessions", (api) => {
     },
   };
 });
-

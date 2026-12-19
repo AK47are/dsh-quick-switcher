@@ -195,15 +195,15 @@ const STYLE = `
  * and the stored value keep working without a catalog.
  */
 function useCatalog(loader) {
-  const [state, setState] = React.useState({ status: "loading", catalog: null });
+  const [state, setState] = React.useState({ status: "loading", catalog: null, reason: null });
   React.useEffect(() => {
     let live = true;
     void loader().then((result) => {
       if (!live) return;
       setState(
         result.ok === true
-          ? { status: "ready", catalog: result.catalog }
-          : { status: "failed", catalog: null },
+          ? { status: "ready", catalog: result.catalog, reason: null }
+          : { status: "failed", catalog: null, reason: result.reason ?? "remote" },
       );
     });
     return () => {
@@ -213,12 +213,21 @@ function useCatalog(loader) {
   return state;
 }
 
-/** Notes that explain a catalog problem without disabling the row. */
+/**
+ * Notes that explain a catalog problem without disabling the row.
+ *
+ * A missing compatible interface is a version or profile limitation, not a
+ * transient outage, so it gets its own copy instead of the read-failure note.
+ */
 function modelNotes({ state, catalog, choice, isKnown, t }) {
   const notes = [];
   if (state.status === "failed") {
+    const copyKey =
+      state.reason === "unsupported"
+        ? "settingsModelCatalogUnsupported"
+        : "settingsModelCatalogFailed";
     notes.push(
-      h("p", { key: "catalogFailed", className: "dqs-ask-note" }, t("settingsModelCatalogFailed")),
+      h("p", { key: "catalogFailed", className: "dqs-ask-note" }, t(copyKey)),
     );
   }
   for (const provider of catalog?.failures ?? []) {

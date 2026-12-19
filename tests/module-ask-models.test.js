@@ -16,6 +16,7 @@ import {
   splitModelKey,
   unionEfforts,
 } from "../src/modules/ask/models.js";
+import { locale } from "../src/modules/ask/locale.js";
 
 const deepseekEfforts = [
   { id: "off", name: "Off" },
@@ -200,48 +201,158 @@ test("options carry a provider header and skip it for a single provider", () => 
 
 // The remote loader.
 
-function remoteApi(responses) {
-  const state = { calls: 0 };
-  const api = {
+function remoteApi({ models = null, session = null } = {}) {
+  const state = { models: 0, session: 0 };
+  const service = (kind, responses) => {
+    if (responses === null) return undefined;
+    const method = kind === "models" ? "catalog" : "modelCatalog";
+    return {
+      async [method]() {
+        const index = Math.min(state[kind], responses.length - 1);
+        state[kind] += 1;
+        const next = responses[index];
+        if (next instanceof Error) throw next;
+        return next;
+      },
+    };
+  };
+  return {
     state,
     get(name) {
-      if (name !== "remote.session") return undefined;
-      return {
-        async modelCatalog() {
-          const index = Math.min(state.calls, responses.length - 1);
-          state.calls += 1;
-          const next = responses[index];
-          if (next instanceof Error) throw next;
-          return next;
-        },
-      };
+      if (name === "remote.models") return service("models", models);
+      if (name === "remote.session") return service("session", session);
+      return undefined;
     },
   };
-  return api;
 }
 
-test("one successful catalog read is reused for the cache window", async () => {
-  const api = remoteApi([{ ok: true, value: catalogValue() }]);
+test("the new models catalog is preferred and its successful read is cached", async () => {
+  const api = remoteApi({
+    models: [{ ok: true, value: catalogValue() }],
+    session: [{ ok: true, value: catalogValue() }],
+  });
   let clock = 0;
   const load = createCatalogLoader({ api, now: () => clock, ttl: 1000 });
 
   const first = await load();
   assert.equal(first.ok, true);
+  assert.equal(
+    hasModel(first.catalog, { provider: "deepseek-official", model: "deepseek-flash" }),
+    true,
+  );
+  assert.equal(api.state.models, 1);
+  assert.equal(api.state.session, 0);
   clock = 999;
   await load();
-  assert.equal(api.state.calls, 1);
+  assert.equal(api.state.models, 1);
+  assert.equal(api.state.session, 0);
   clock = 1001;
   await load();
-  assert.equal(api.state.calls, 2);
+  assert.equal(api.state.models, 2);
+  assert.equal(api.state.session, 0);
 });
 
-test("a failed read is not cached and a missing remote is reported", async () => {
-  const api = remoteApi([new Error("boom"), { ok: false, error: { code: "rpc" } }]);
+test("the old session catalog remains available when the new method is absent", async () => {
+  const api = remoteApi({ session: [{ ok: true, value: catalogValue() }] });
+  const load = createCatalogLoader({ api, now: () => 0 });
+
+  const result = await load();
+  assert.equal(result.ok, true);
+  assert.equal(
+    hasModel(result.catalog, { provider: "deepseek-official", model: "deepseek-flash" }),
+    true,
+  );
+  assert.equal(api.state.models, 0);
+  assert.equal(api.state.session, 1);
+
+  let sessionCalls = 0;
+  const namespaceWithoutMethod = {
+    get(name) {
+      if (name === "remote.models") return {};
+      if (name !== "remote.session") return undefined;
+      return {
+        async modelCatalog() {
+          sessionCalls += 1;
+          return { ok: true, value: catalogValue() };
+        },
+      };
+    },
+  };
+  const fallback = await createCatalogLoader({ api: namespaceWithoutMethod, now: () => 0 })();
+  assert.equal(fallback.ok, true);
+  assert.equal(sessionCalls, 1);
+});
+
+test("a failing new catalog does not fall back to the old method", async () => {
+  const failedResponse = remoteApi({
+    models: [{ ok: false, error: { code: "rpc" } }],
+    session: [{ ok: true, value: catalogValue() }],
+  });
+  assert.deepEqual(
+    await createCatalogLoader({ api: failedResponse, now: () => 0 })(),
+    { ok: false, reason: "remote" },
+  );
+  assert.equal(failedResponse.state.models, 1);
+  assert.equal(failedResponse.state.session, 0);
+
+  const thrownError = remoteApi({
+    models: [new Error("boom")],
+    session: [{ ok: true, value: catalogValue() }],
+  });
+  assert.deepEqual(
+    await createCatalogLoader({ api: thrownError, now: () => 0 })(),
+    { ok: false, reason: "exception" },
+  );
+  assert.equal(thrownError.state.models, 1);
+  assert.equal(thrownError.state.session, 0);
+});
+
+test("a failed read is not cached and the next read can recover", async () => {
+  const api = remoteApi({
+    models: [
+      new Error("boom"),
+      { ok: false, error: { code: "rpc" } },
+      { ok: true, value: catalogValue() },
+    ],
+  });
   const load = createCatalogLoader({ api, now: () => 0, ttl: 1000 });
   assert.deepEqual(await load(), { ok: false, reason: "exception" });
   assert.deepEqual(await load(), { ok: false, reason: "remote" });
-  assert.equal(api.state.calls, 2);
+  const recovered = await load();
+  assert.equal(recovered.ok, true);
+  assert.equal(api.state.models, 3);
+  assert.equal(api.state.session, 0);
+});
 
+test("a missing compatible interface is reported apart from a failed read", async () => {
   const empty = createCatalogLoader({ api: { get: () => undefined }, now: () => 0 });
-  assert.deepEqual(await empty(), { ok: false, reason: "remote" });
+  assert.deepEqual(await empty(), { ok: false, reason: "unsupported" });
+
+  const withoutMethods = createCatalogLoader({
+    api: { get: (name) => (name === "remote.models" || name === "remote.session" ? {} : undefined) },
+    now: () => 0,
+  });
+  assert.deepEqual(await withoutMethods(), { ok: false, reason: "unsupported" });
+
+  const noApi = createCatalogLoader({ now: () => 0 });
+  assert.deepEqual(await noApi(), { ok: false, reason: "unsupported" });
+
+  const failedRead = createCatalogLoader({
+    api: remoteApi({ models: [{ ok: false, error: { code: "rpc" } }] }),
+    now: () => 0,
+  });
+  assert.deepEqual(await failedRead(), { ok: false, reason: "remote" });
+});
+
+test("the settings copy separates an unsupported interface from an unavailable list", () => {
+  for (const language of ["zh", "en"]) {
+    const copy = locale[language];
+    assert.equal(typeof copy.settingsModelCatalogUnsupported, "string");
+    assert.equal(typeof copy.settingsModelCatalogFailed, "string");
+    assert.notEqual(copy.settingsModelCatalogUnsupported, copy.settingsModelCatalogFailed);
+  }
+  assert.match(locale.zh.settingsModelCatalogUnsupported, /没有提供兼容的模型目录接口/u);
+  assert.match(locale.en.settingsModelCatalogUnsupported, /no compatible model catalog interface/u);
+  assert.match(locale.zh.settingsModelCatalogFailed, /暂时不可用/u);
+  assert.match(locale.en.settingsModelCatalogFailed, /unavailable right now/u);
 });

@@ -120,10 +120,11 @@ export function effortNameOf(raw, id) {
 /**
  * Normalize the remote's model catalog into what the settings controls need.
  *
- * The shape matches `session.modelCatalog()`: provider groups with models, each
- * model optionally carrying `reasoning.efforts`. Provider listing failures are
- * kept as their display names so the settings page can say which provider could
- * not be listed instead of silently showing a shorter list.
+ * The shape matches DSH's model catalog from either Remote namespace: provider
+ * groups with models, each model optionally carrying `reasoning.efforts`.
+ * Provider listing failures are kept as their display names so the settings page
+ * can say which provider could not be listed instead of silently showing a
+ * shorter list.
  */
 export function normalizeCatalog(value) {
   const groups = [];
@@ -243,29 +244,49 @@ export function readChoice(value) {
 }
 
 /**
+ * Pick the catalog call the running DSH exposes.
+ *
+ * DSH moved the deployment-wide catalog from `session.modelCatalog` to
+ * `models.catalog`; the plugin still supports older releases, so the new
+ * namespace wins when its method is present and the old method remains the
+ * compatibility path. Once the new method exists, its failure belongs to the
+ * catalog read and must not fall through to the old method, which would list
+ * providers twice and hide the newer error. Both namespace services appear only
+ * after their descriptors arrive, so a missing service is reported instead of
+ * thrown.
+ */
+function catalogReader(api) {
+  if (api === null || api === undefined || typeof api.get !== "function") return null;
+  const models = api.get("remote.models");
+  if (models !== null && models !== undefined && typeof models.catalog === "function") {
+    return () => models.catalog();
+  }
+  const session = api.get("remote.session");
+  if (session !== null && session !== undefined && typeof session.modelCatalog === "function") {
+    return () => session.modelCatalog();
+  }
+  return null;
+}
+
+/**
  * Load the model catalog from the Host through the shared Remote channel.
  *
- * `session.modelCatalog` needs no per-session data and is provided by DSH's
- * session controller, which this plugin already injects on the host side. The
- * namespace service appears only after its descriptors arrive, so a missing
- * service is a normal state that the settings page reports instead of throwing.
- * One successful read is reused for a short window so opening the page twice
- * does not re-list every provider; failures are not cached.
+ * Both catalog methods return the deployment-wide provider groups with their
+ * reasoning efforts and need no per-session data. One successful read is reused
+ * for a short window so opening the page twice does not re-list every provider;
+ * failures are not cached. A missing compatible interface is reported as
+ * `unsupported`, apart from a present interface whose read failed, because only
+ * the latter may be transient.
  */
 export function createCatalogLoader({ api, now = Date.now, ttl = CATALOG_TTL_MS } = {}) {
   let cached = null;
   return async function load() {
     const at = now();
     if (cached !== null && at - cached.at < ttl) return cached.result;
-    const remote =
-      api !== null && api !== undefined && typeof api.get === "function"
-        ? api.get("remote.session")
-        : undefined;
-    if (remote === null || remote === undefined || typeof remote.modelCatalog !== "function") {
-      return { ok: false, reason: "remote" };
-    }
+    const readCatalog = catalogReader(api);
+    if (readCatalog === null) return { ok: false, reason: "unsupported" };
     try {
-      const response = await remote.modelCatalog();
+      const response = await readCatalog();
       if (response === null || typeof response !== "object" || response.ok !== true) {
         return { ok: false, reason: "remote" };
       }

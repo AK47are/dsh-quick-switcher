@@ -903,6 +903,151 @@ test("cache trimming keeps host records visible in the shared store", async () =
   store.dispose();
 });
 
+test("a large refresh merges the whole list with one notification and consistent counts", async () => {
+  const host = fakeHost();
+  const previous = record("ask-running", {
+    status: "running",
+    answer: "old",
+    startedAt: 900,
+  });
+  const cache = fakeCache([previous]);
+  host.state.records.set(
+    "ask-running",
+    record("ask-running", {
+      status: "done",
+      answer: "final",
+      startedAt: 900,
+      finishedAt: 1500,
+    }),
+  );
+  const total = 502;
+  for (let index = 1; index <= total; index += 1) {
+    const id = `ask-${String(index).padStart(3, "0")}`;
+    const status = index % 10 === 0 ? "running" : "done";
+    host.state.records.set(
+      id,
+      record(id, {
+        sessionId: `s${(index % 3) + 1}`,
+        status,
+        answer: `answer ${index}`,
+        startedAt: 1000 + index,
+        finishedAt: status === "running" ? null : 2000 + index,
+      }),
+    );
+  }
+  const activities = [];
+  const { store } = makeStore(host, { cache, onActivity: (value) => activities.push(value) });
+  let notifications = 0;
+  const unsubscribe = store.subscribe(() => {
+    notifications += 1;
+  });
+
+  await store.refreshAll();
+  unsubscribe();
+  assert.equal(notifications, 1);
+  assert.equal(activities.length, 1);
+  assert.equal(activities[0].settled.id, "ask-running");
+  assert.equal(activities[0].settled.status, "done");
+  assert.equal(store.records().length, total + 1);
+  assert.equal(store.find("ask-running").status, "done");
+  assert.equal(store.find("ask-running").answer, "final");
+  assert.equal(store.counts().global, Math.floor(total / 10));
+  assert.equal(store.runningCount("s2"), 17);
+  assert.equal(store.runningCount("s3"), 17);
+  assert.equal(store.runningCount("s1"), 16);
+  assert.equal(cache.state.records.length, total + 1);
+  assert.equal(cache.state.records.find((item) => item.id === "ask-running").status, "done");
+  store.dispose();
+});
+
+test("a refresh replaces only changed rows and skips rewriting an unchanged cache", async () => {
+  const host = fakeHost();
+  const total = 120;
+  for (let index = 1; index <= total; index += 1) {
+    const id = `ask-${String(index).padStart(3, "0")}`;
+    host.state.records.set(
+      id,
+      record(id, {
+        status: "done",
+        answer: `answer ${index}`,
+        startedAt: 1000 + index,
+        finishedAt: 2000 + index,
+      }),
+    );
+  }
+  const { store, cache } = makeStore(host, { recordLimit: 10 * 1024 * 1024 });
+  await store.refreshAll();
+  const before = new Map(store.records().map((item) => [item.id, item]));
+  let notifications = 0;
+  const unsubscribe = store.subscribe(() => {
+    notifications += 1;
+  });
+
+  host.state.records.set(
+    "ask-060",
+    record("ask-060", {
+      status: "done",
+      answer: "updated on host",
+      startedAt: 1060,
+      finishedAt: 2060,
+    }),
+  );
+  const savesBeforeChange = cache.state.saves;
+  await store.refreshAll();
+  assert.equal(notifications, 1);
+  assert.equal(cache.state.saves, savesBeforeChange + 1);
+  const afterChange = new Map(store.records().map((item) => [item.id, item]));
+  assert.equal(afterChange.get("ask-060").answer, "updated on host");
+  for (const [id, value] of before) {
+    if (id === "ask-060") continue;
+    assert.equal(afterChange.get(id), value, id);
+  }
+
+  notifications = 0;
+  const savesBeforeNoop = cache.state.saves;
+  await store.refreshAll();
+  assert.equal(notifications, 1);
+  assert.equal(cache.state.saves, savesBeforeNoop);
+  for (const [id, value] of afterChange) {
+    assert.equal(store.find(id), value, id);
+  }
+  unsubscribe();
+  store.dispose();
+});
+
+test("a long unchanged list refresh stays fast and notifies once", async () => {
+  const host = fakeHost();
+  const total = 1600;
+  for (let index = 1; index <= total; index += 1) {
+    const id = `ask-${String(index).padStart(4, "0")}`;
+    host.state.records.set(
+      id,
+      record(id, {
+        status: index % 5 === 0 ? "running" : "done",
+        answer: "a".repeat(40),
+        startedAt: 100_000 - index,
+        finishedAt: index % 5 === 0 ? null : 200_000 - index,
+      }),
+    );
+  }
+  const { store } = makeStore(host, { recordLimit: 10 * 1024 * 1024 });
+  let notifications = 0;
+  const unsubscribe = store.subscribe(() => {
+    notifications += 1;
+  });
+  const startedAt = performance.now();
+  await store.refreshAll();
+  const elapsed = performance.now() - startedAt;
+  assert.equal(store.records().length, total);
+  assert.equal(notifications, 1);
+  assert.ok(elapsed < 1500, `long refresh took ${elapsed.toFixed(1)}ms`);
+  notifications = 0;
+  await store.refreshAll();
+  assert.equal(notifications, 1);
+  unsubscribe();
+  store.dispose();
+});
+
 test("ensureAll throttles the cross-session list read", async () => {
   const host = fakeHost();
   const { store } = makeStore(host);

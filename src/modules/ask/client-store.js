@@ -216,6 +216,36 @@ function settledSummary(record) {
 }
 
 /**
+ * Compare two normalized records field by field without serializing them.
+ *
+ * A refresh list can hold hundreds of rows with answers up to hundreds of
+ * thousands of characters. Replacing a row with an equal copy would needlessly
+ * invalidate the projection and rewrite the cache, so equality is checked by
+ * value over the arrays and plain objects a normalized record contains.
+ */
+function sameStoredValue(left, right) {
+  if (Object.is(left, right)) return true;
+  if (typeof left !== typeof right || left === null || right === null) return false;
+  if (Array.isArray(left) || Array.isArray(right)) {
+    if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) {
+      return false;
+    }
+    for (let index = 0; index < left.length; index += 1) {
+      if (!sameStoredValue(left[index], right[index])) return false;
+    }
+    return true;
+  }
+  if (typeof left !== "object") return false;
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  if (leftKeys.length !== rightKeys.length) return false;
+  for (const key of leftKeys) {
+    if (!Object.hasOwn(right, key) || !sameStoredValue(left[key], right[key])) return false;
+  }
+  return true;
+}
+
+/**
  * Create the side-question store.
  *
  * The host is authoritative; this store is a cache plus a command surface. It
@@ -926,13 +956,23 @@ export function createAskStore({
     if (clearedAt > mutationsAtStart) return;
     const records = Array.isArray(payload?.records) ? payload.records : [];
     const seen = new Set();
+    // Index once for the whole batch. Looking each id up with find() and
+    // re-sorting after every row turns one refresh into O(n^2) work; the map
+    // keeps the merge linear apart from a single final sort when rows changed.
+    const indexById = new Map();
+    for (let index = 0; index < items.length; index += 1) {
+      indexById.set(items[index].id, index);
+    }
+    let needsSort = false;
+    let rowsChanged = false;
     const isLocallyNewer = (id) =>
       pending.has(id) || (mutatedAt.get(id) ?? 0) > mutationsAtStart;
     const isSupersededSnapshot = (id) => (snapshotSeq.get(id) ?? 0) > generation;
     for (const value of records) {
-      const local = value !== null && typeof value === "object" ? find(value.id) : null;
       const id = typeof value?.id === "string" ? value.id.trim() : "";
       if (id === "") continue;
+      const localIndex = indexById.get(id);
+      const local = localIndex === undefined ? null : items[localIndex];
       // A pending create, append, regenerate, or reset, or any local mutation
       // after this request was sent, is newer than the list snapshot: the host
       // list may still carry the state from before that change.
@@ -955,12 +995,33 @@ export function createAskStore({
         snapshotSeq.set(id, generation);
         continue;
       }
-      const record = upsert(value, { fromHost: true, fromSnapshot: true });
-      if (record !== null) {
-        seen.add(record.id);
-        snapshotSeq.set(record.id, generation);
+      const record = normalizeAskRecord(value, { keepRunning: true });
+      if (record === null) continue;
+      const index = indexById.get(record.id);
+      if (index === undefined) {
+        items.push(record);
+        indexById.set(record.id, items.length - 1);
+        needsSort = true;
+        rowsChanged = true;
+      } else {
+        const previous = items[index];
+        if (previous.status === "running" && record.status !== "running") {
+          lastSettled = settledSummary(record);
+        }
+        if (!sameStoredValue(previous, record)) {
+          items[index] = record;
+          needsSort = true;
+          rowsChanged = true;
+        }
       }
+      seen.add(record.id);
+      snapshotSeq.set(record.id, generation);
     }
+    if (needsSort) sortItems();
+    // Compact dropped rows once from the end instead of splicing inside the
+    // loop; deleting a large settled list then stays linear too. Walking
+    // backwards keeps the existing lastSettled order for aborted orphans.
+    let writeIndex = items.length;
     for (let index = items.length - 1; index >= 0; index -= 1) {
       const record = items[index];
       if (
@@ -969,6 +1030,8 @@ export function createAskStore({
         isLocallyNewer(record.id) ||
         isSupersededSnapshot(record.id)
       ) {
+        writeIndex -= 1;
+        items[writeIndex] = record;
         continue;
       }
       // This snapshot is the newest authority for the row and it confirms the
@@ -976,14 +1039,17 @@ export function createAskStore({
       // settled record the host actually deleted.
       if (record.status === "running") {
         const next = cancelledAskRetry({ ...record, status: "aborted", finishedAt: now() });
-        items[index] = next;
+        writeIndex -= 1;
+        items[writeIndex] = next;
         lastSettled = settledSummary(next);
         snapshotSeq.set(record.id, generation);
+        rowsChanged = true;
       } else {
-        items.splice(index, 1);
         snapshotSeq.set(record.id, generation);
+        rowsChanged = true;
       }
     }
+    if (writeIndex > 0) items.splice(0, writeIndex);
     // The host counts include running jobs this page has not listed yet, so
     // they are the better quiet-state total. When local state changed after
     // this request started, or a mutation is still pending, the snapshot's
@@ -996,7 +1062,7 @@ export function createAskStore({
     } else if (countsMutationClock !== mutationClock || pending.size > 0) {
       recount();
     }
-    persistNow();
+    if (rowsChanged) persistNow();
     emit();
     publishActivity();
   }

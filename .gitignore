@@ -9,8 +9,14 @@ node_modules/
 
 # Local scratch space: design drafts, benchmark scripts, extracted asar trees,
 # publish notes and screenshots never belong in the repository. Only the
-# glossary, the guides, the ADR records and the images they reference are
-# tracked, under .agents/docs/.
+# glossary, the guides, the ADR records, shared project skills and the images
+# they reference are tracked, under .agents/. Project skills need an explicit
+# allowlist so local experiments never leak into the repository.
 /.agents/*
 !/.agents/CONTEXT.md
 !/.agents/docs/
+!/.agents/skills/
+/.agents/skills/*
+!/.agents/skills/release-quick-switcher/
+/.agents/skills/release-quick-switcher/*
+!/.agents/skills/release-quick-switcher/SKILL.md

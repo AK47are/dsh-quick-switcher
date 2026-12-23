@@ -15,6 +15,12 @@ const BETA = "session-bbbb2222";
 const ARCHIVED = "session-cccc3333";
 const LOOSE = "session-dddd4444";
 const MISSING = "session-eeee5555";
+const BLANK = "session-ffff6666";
+const SUBAGENT = "session-1111aaaa";
+const PARENTED = "session-2222bbbb";
+const ARCHIVED_PARENT = "session-3333cccc";
+const ARCHIVED_CHILD = "session-4444dddd";
+const ARCHIVED_GRANDCHILD = "session-5555eeee";
 
 function record(id, sessionId, question, status, startedAt) {
   return {
@@ -41,6 +47,10 @@ function origins() {
       },
     },
     workspaces: {
+      phase: "ready",
+      state: "idle",
+      error: null,
+      pinnedSessionIds: [],
       archivedSessionIds: [ARCHIVED],
       items: [
         {
@@ -166,6 +176,127 @@ test("projection falls back to the short id and unknown workspace", () => {
   assert.equal(entries[0].sessionTitle, "dddd4444");
   assert.deepEqual(projectAskRecords(sampleRecords(), null), []);
   assert.deepEqual(projectAskRecords(sampleRecords(), { sessions: null }), []);
+});
+
+function pendingWorkspaces() {
+  return {
+    items: [],
+    archivedSessionIds: [],
+    pinnedSessionIds: [],
+    state: "loading",
+    phase: "pending",
+    error: null,
+  };
+}
+
+test("projection hides blank drafts, parented children, and subagents", () => {
+  const snapshot = origins();
+  Object.assign(snapshot.sessions.byId, {
+    [BLANK]: { id: BLANK, title: "Blank draft", blank: true },
+    [SUBAGENT]: {
+      id: SUBAGENT,
+      title: "Subagent",
+      parentId: ALPHA,
+      origin: "subagent",
+    },
+    [PARENTED]: { id: PARENTED, title: "Fork child", parentId: ALPHA },
+    [ARCHIVED_PARENT]: { id: ARCHIVED_PARENT, title: "Archived parent" },
+    [ARCHIVED_CHILD]: {
+      id: ARCHIVED_CHILD,
+      title: "Child of archived parent",
+      parentId: ARCHIVED_PARENT,
+      origin: "subagent",
+    },
+    [ARCHIVED_GRANDCHILD]: {
+      id: ARCHIVED_GRANDCHILD,
+      title: "Grandchild of archived parent",
+      parentId: ARCHIVED_CHILD,
+      origin: "subagent",
+    },
+  });
+  snapshot.workspaces.archivedSessionIds.push(ARCHIVED_PARENT);
+  const records = [
+    record("normal", ALPHA, "normal?", "done", 50),
+    record("ordinary", LOOSE, "ordinary?", "done", 40),
+    record("blank", BLANK, "draft?", "running", 90),
+    record("subagent", SUBAGENT, "sub?", "done", 80),
+    record("parented", PARENTED, "child?", "done", 70),
+    record("archived-parent", ARCHIVED_PARENT, "parent?", "done", 60),
+    record("archived-child", ARCHIVED_CHILD, "hidden child?", "running", 100),
+    record("archived-grandchild", ARCHIVED_GRANDCHILD, "hidden grandchild?", "done", 110),
+  ];
+  const entries = projectAskRecords(records, snapshot);
+  assert.deepEqual(
+    entries.map((entry) => entry.id),
+    ["normal", "ordinary"],
+  );
+  assert.equal(entries[0].sessionTitle, "Alpha session");
+  assert.equal(entries[1].sessionTitle, "dddd4444");
+  assert.equal(entries[1].workspaceTitle, "");
+});
+
+test("projection fails closed when archive status is missing or not ready", () => {
+  const records = sampleRecords();
+  const sessions = origins().sessions;
+  const ready = origins().workspaces;
+  const unconfirmed = [
+    { sessions },
+    { sessions, workspaces: null },
+    { sessions, workspaces: undefined },
+    { sessions, workspaces: [] },
+    { sessions, workspaces: { items: ready.items } },
+    { sessions, workspaces: { items: ready.items, archivedSessionIds: undefined } },
+    { sessions, workspaces: { items: ready.items, archivedSessionIds: null } },
+    { sessions, workspaces: { items: ready.items, archivedSessionIds: ARCHIVED } },
+    { sessions, workspaces: { items: ready.items, archivedSessionIds: new Set([ARCHIVED]) } },
+    { sessions, workspaces: pendingWorkspaces() },
+    {
+      sessions,
+      workspaces: { ...ready, items: [], archivedSessionIds: [], phase: "pending", state: "loading" },
+    },
+    { sessions, workspaces: { ...ready, phase: "pending" } },
+    { sessions, workspaces: { ...ready, state: "loading" } },
+    { sessions, workspaces: { ...ready, state: "error", error: { code: "offline" } } },
+  ];
+  for (const snapshot of unconfirmed) {
+    assert.deepEqual(projectAskRecords(records, snapshot), []);
+  }
+  assert.deepEqual(
+    projectAskRecords(records, { sessions, workspaces: ready }).map((entry) => entry.id),
+    ["run", "error", "old", "abort"],
+  );
+});
+
+test("records appear once the workspace snapshot is ready and after unarchiving", () => {
+  const records = [
+    record("live", ALPHA, "live?", "running", 100),
+    record("archived", ARCHIVED, "archived?", "done", 200),
+  ];
+  const snapshot = { sessions: origins().sessions, workspaces: pendingWorkspaces() };
+  const { view, originsShared, panel } = setupView({ records, snapshot });
+  const pending = view({ filter: "" }, panel());
+  assert.deepEqual(pending.rows, []);
+  assert.equal(pending.count, "countAskRecords:0");
+
+  const ready = origins();
+  originsShared.publish({ sessions: ready.sessions, workspaces: ready.workspaces });
+  const available = view({ filter: "" }, panel());
+  assert.deepEqual(
+    available.rows.map((row) => row.key),
+    ["ag:live"],
+  );
+  assert.equal(available.count, "countAskRecords:1");
+
+  originsShared.publish({
+    sessions: ready.sessions,
+    workspaces: { ...ready.workspaces, archivedSessionIds: [] },
+  });
+  const restored = view({ filter: "" }, panel());
+  assert.deepEqual(
+    restored.rows.map((row) => row.key),
+    ["ag:live", "ag:archived"],
+  );
+  assert.equal(restored.count, "countAskRecords:2");
 });
 
 test("a running record stays first even when a settled title scores better", () => {

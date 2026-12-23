@@ -72,6 +72,36 @@ function compareEntries(left, right) {
   return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
 }
 
+function isRecordObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * Resolve the confirmed archive set, or null when archive status is unknown.
+ *
+ * DSH publishes a full Workspace snapshot before its baseline arrives, with
+ * phase "pending", state "loading", and an empty archivedSessionIds array.
+ * That placeholder cannot prove which sessions are archived, so every record
+ * stays hidden until a ready snapshot supplies the complete archive set.
+ * Reconnecting also restores "loading" while keeping the previous baseline,
+ * and a failed stream leaves state "error"; both stay closed until a ready
+ * baseline confirms archive status again. Snapshots without lifecycle fields
+ * still count when they carry the archive array, keeping plain fixtures and
+ * older snapshots without readiness signals usable.
+ */
+function confirmedArchivedSessionIds(workspaces) {
+  if (!isRecordObject(workspaces)) return null;
+  if (!Array.isArray(workspaces.archivedSessionIds)) return null;
+  if (workspaces.phase !== undefined && workspaces.phase !== "ready") return null;
+  if (workspaces.state !== undefined && workspaces.state !== "idle") return null;
+  return new Set(workspaces.archivedSessionIds);
+}
+
+/** Match the sessions list's top-level rule without importing that module. */
+function isVisibleTopLevelSession(session) {
+  return !session.blank && !session.parentId && session.origin !== "subagent";
+}
+
 /**
  * Project host records onto sources DSH can currently open.
  *
@@ -79,20 +109,24 @@ function compareEntries(left, right) {
  * Both come from the live session and workspace snapshots so renames show up
  * without rewriting stored records. Archived sessions are dropped because DSH
  * refuses to open them directly; unarchiving makes their records reappear on
- * the next snapshot. Missing sessions are dropped for the same reason, which
- * keeps every rendered row able to honour the jump on Enter.
+ * the next snapshot. Missing sessions are dropped for the same reason. Only
+ * top-level sessions are openable destinations: blank drafts, children with a
+ * parent id, and subagent-origin rows stay hidden even though the host keeps
+ * them in `byId`, which also drops every descendant of an archived parent
+ * without relying on the child appearing in the archive set itself. Archive
+ * status must be confirmed before any row is shown.
  */
 export function projectAskRecords(records, originSnapshot) {
   const list = Array.isArray(records) ? records : [];
   const byId = originSnapshot?.sessions?.byId;
-  if (byId === null || byId === undefined || typeof byId !== "object") return [];
-  const archived = new Set(
-    Array.isArray(originSnapshot?.workspaces?.archivedSessionIds)
-      ? originSnapshot.workspaces.archivedSessionIds
-      : [],
-  );
+  if (!isRecordObject(byId)) return [];
+  const archived = confirmedArchivedSessionIds(originSnapshot?.workspaces);
+  if (archived === null) return [];
   const workspaceBySession = new Map();
-  for (const workspace of originSnapshot?.workspaces?.items ?? []) {
+  const workspaces = Array.isArray(originSnapshot.workspaces.items)
+    ? originSnapshot.workspaces.items
+    : [];
+  for (const workspace of workspaces) {
     if (workspace === null || workspace === undefined || typeof workspace !== "object") continue;
     const workspaceId = String(workspace.workspaceId ?? "");
     const path = String(workspace.path ?? "");
@@ -109,8 +143,10 @@ export function projectAskRecords(records, originSnapshot) {
   for (const record of list) {
     const sessionId = typeof record?.sessionId === "string" ? record.sessionId : "";
     if (sessionId === "" || archived.has(sessionId)) continue;
+    if (!Object.hasOwn(byId, sessionId)) continue;
     const session = byId[sessionId];
-    if (session === null || session === undefined || typeof session !== "object") continue;
+    if (!isRecordObject(session)) continue;
+    if (!isVisibleTopLevelSession(session)) continue;
     const shortId = shortIdOf(sessionId);
     const title = askRecordTitle(record);
     const sessionTitle = cleanTitle(session.displayTitle || session.title, shortId);

@@ -1,6 +1,6 @@
 English | [中文](https://github.com/AK47are/dsh-quick-switcher/blob/main/README.md)
 
-Quick switcher turns one input box into the search surface for the whole DSH session: jump between sessions and workspaces, open or create a workspace from a directory path, run any application command, refill the prompt box from your history, open a main panel or a tab or plugin detail page inside Plugins, preview workspace files, recover archived sessions, ask a side question that stays out of the main conversation and keeps running, with follow-ups, in the host, and review side-question records from every workspace. It is keyboard first, and every mode can be switched off in Settings.
+Quick switcher turns one input box into the search surface for the whole DSH session: jump between sessions and workspaces, open or create a workspace from a directory path, run any application command, refill the prompt box from your history, open a main panel or a tab or plugin detail page inside Plugins, preview workspace files, recover archived sessions, ask a side question that stays out of the main conversation and keeps running, with follow-ups, in the host, and review side-question records from every workspace. Every mode can be switched off in Settings.
 
 ## Modes
 

@@ -40,3 +40,30 @@ export function anchorSelection(previous, rows, query, selected) {
   }
   return { selected, anchor: { query, signature, key: currentKey } };
 }
+
+/**
+ * Resolve the one highlight a render commits.
+ *
+ * Anchoring runs before clamping, so a surviving row stays highlighted even
+ * when rows before it disappear and the previous index is now past the end.
+ * When no anchored row survives, the caller's selection falls back to the
+ * clamped last row. Keeping both choices in one result lets the shell commit a
+ * single value instead of letting a separate clamp effect overwrite the anchor
+ * with a value computed from the same stale render.
+ *
+ * @param {{ query: string | null, signature: string, key: unknown } | null} previous
+ * @param {readonly { key: string | number }[]} rows
+ * @param {string} query
+ * @param {number} selected
+ * @returns {{ selected: number, anchor: { query: string, signature: string, key: unknown } }}
+ */
+export function resolveSelection(previous, rows, query, selected) {
+  const next = anchorSelection(previous, rows, query, selected);
+  if (next.selected >= rows.length) {
+    return {
+      selected: Math.max(0, rows.length - 1),
+      anchor: next.anchor,
+    };
+  }
+  return next;
+}

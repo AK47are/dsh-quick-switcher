@@ -10,7 +10,7 @@
 const STATE_KEY = Symbol.for("dsh-quick-switcher.tests.react-effects");
 const state =
   globalThis[STATE_KEY] ??
-  (globalThis[STATE_KEY] = { hooks: [], cursor: 0, pending: [], focused: [] });
+  (globalThis[STATE_KEY] = { hooks: [], cursor: 0, pending: [], focused: [], revision: 0 });
 
 /** Drop every hook slot and recorded focus call between test cases. */
 export function __reset() {
@@ -18,6 +18,7 @@ export function __reset() {
   state.cursor = 0;
   state.pending = [];
   state.focused = [];
+  state.revision = 0;
 }
 
 /** Focus calls recorded since the last reset, oldest first. */
@@ -40,6 +41,24 @@ export function __render(component, props) {
   return tree;
 }
 
+/**
+ * Render until the effects have committed every queued state change.
+ *
+ * A single __render only builds one tree, so state written by an effect is
+ * visible on the next pass. Effects from the same commit run in declaration
+ * order before that pass, matching how React lets later effects overwrite the
+ * pending value queued by earlier ones.
+ */
+export function __renderSettled(component, props, maxPasses = 10) {
+  let tree;
+  for (let pass = 0; pass < maxPasses; pass += 1) {
+    const revision = state.revision;
+    tree = __render(component, props);
+    if (state.revision === revision) return tree;
+  }
+  throw new Error(`the component did not settle after ${maxPasses} renders`);
+}
+
 function attachRefs(node) {
   if (Array.isArray(node)) {
     for (const child of node) attachRefs(child);
@@ -49,6 +68,9 @@ function attachRefs(node) {
   const ref = node.props?.ref;
   if (ref !== null && typeof ref === "object" && "current" in ref) {
     ref.current = {
+      style: {},
+      scrollHeight: 0,
+      value: "",
       focus(options) {
         state.focused.push({
           className: node.props?.className ?? null,
@@ -83,7 +105,10 @@ export function useState(initial) {
   return [
     slot.value,
     (next) => {
-      slot.value = typeof next === "function" ? next(slot.value) : next;
+      const value = typeof next === "function" ? next(slot.value) : next;
+      if (Object.is(slot.value, value)) return;
+      slot.value = value;
+      state.revision += 1;
     },
   ];
 }
@@ -97,7 +122,10 @@ export function useReducer(reducer, initial, init) {
   return [
     slot.value,
     (action) => {
-      slot.value = reducer(slot.value, action);
+      const value = reducer(slot.value, action);
+      if (Object.is(slot.value, value)) return;
+      slot.value = value;
+      state.revision += 1;
     },
   ];
 }

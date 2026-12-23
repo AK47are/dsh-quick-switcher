@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { anchorSelection, rowSignature } from "../src/core/panel/selection.js";
+import {
+  anchorSelection,
+  resolveSelection,
+  rowSignature,
+} from "../src/core/panel/selection.js";
 
 const rowsOf = (...keys) => keys.map((key) => ({ key }));
 
@@ -72,4 +76,39 @@ test("a removed anchor leaves the caller's clamped choice in charge", () => {
   const next = anchorSelection(first.anchor, shorter, "#", 2);
   assert.equal(next.selected, 2);
   assert.equal(next.anchor.key, undefined);
+});
+
+test("a surviving anchor wins over the stale index when the list shrinks above it", () => {
+  const before = rowsOf("a", "b", "c", "d", "e", "f", "g", "h", "i", "j");
+  const first = resolveSelection(null, before, "#", 8);
+  const after = rowsOf("f", "g", "h", "i", "j");
+  const next = resolveSelection(first.anchor, after, "#", 8);
+  assert.equal(next.selected, 3);
+  assert.equal(after[next.selected].key, "i");
+  assert.equal(next.anchor.key, "i");
+  assert.equal(next.anchor.signature, rowSignature(after));
+});
+
+test("a removed anchor clamps the caller's choice in the same decision", () => {
+  const before = rowsOf("a", "b", "c", "d");
+  const first = resolveSelection(null, before, "#", 3);
+  const after = rowsOf("a", "b", "c");
+  const next = resolveSelection(first.anchor, after, "#", 3);
+  assert.equal(next.selected, 2);
+  assert.equal(after[next.selected].key, "c");
+  assert.equal(next.anchor.key, undefined);
+  assert.equal(next.anchor.signature, rowSignature(after));
+});
+
+test("an empty list clamps to zero and adopts the first arriving row", () => {
+  const before = rowsOf("a", "b");
+  const first = resolveSelection(null, before, "#", 1);
+  const empty = resolveSelection(first.anchor, [], "#", 1);
+  assert.equal(empty.selected, 0);
+  assert.equal(empty.anchor.key, undefined);
+
+  const arrived = rowsOf("x", "y");
+  const next = resolveSelection(empty.anchor, arrived, "#", 0);
+  assert.equal(next.selected, 0);
+  assert.equal(next.anchor.key, "x");
 });

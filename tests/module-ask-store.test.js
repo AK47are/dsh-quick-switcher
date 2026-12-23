@@ -79,6 +79,7 @@ function fakeHost() {
     appendStatus: 200,
     appendError: "append refused",
     askGate: null,
+    listGates: [],
     emit: null,
     closed: false,
   };
@@ -202,14 +203,21 @@ function fakeHost() {
     }
     if (path.startsWith(ASK_RECORDS_PATH)) {
       const sessionId = new URL(path, "http://127.0.0.1").searchParams.get("sessionId");
-      const records = [...state.records.values()].filter(
-        (item) => sessionId === null || item.sessionId === sessionId,
-      );
+      // Capture the snapshot when the request arrives, before any gate opens,
+      // so a test can hold an old list while the host and client move on.
+      const records = [...state.records.values()]
+        .filter((item) => sessionId === null || item.sessionId === sessionId)
+        .map((item) => ({ ...item }));
+      let global = 0;
       const sessions = {};
       for (const item of state.records.values()) {
-        if (item.status === "running") sessions[item.sessionId] = (sessions[item.sessionId] ?? 0) + 1;
+        if (item.status !== "running") continue;
+        global += 1;
+        sessions[item.sessionId] = (sessions[item.sessionId] ?? 0) + 1;
       }
-      return response(200, { records, counts: { global: state.records.size, sessions } });
+      const gate = state.listGates.shift() ?? null;
+      if (gate !== null) await gate;
+      return response(200, { records, counts: { global, sessions } });
     }
     return response(404, { error: "unknown route" });
   }
@@ -245,6 +253,16 @@ function makeStore(host, options = {}) {
 }
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+/** Hold the next records GET after it captured its snapshot. */
+function holdNextList(host) {
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  host.state.listGates.push(gate);
+  return release;
+}
 
 test("asking posts the host request and shows the row before the answer arrives", async () => {
   const host = fakeHost();
@@ -555,6 +573,293 @@ test("refreshAll merges every session and drops settled records the host no long
   assert.ok(listCall !== undefined);
   assert.equal(listCall.method, "GET");
   store.dispose();
+});
+
+test("a stale full refresh cannot roll back a record settled by the event channel", async () => {
+  const host = fakeHost();
+  const cache = fakeCache([
+    record("ask-1", { status: "running", answer: "old", startedAt: 10 }),
+  ]);
+  const { store } = makeStore(host, { cache });
+  host.state.records.set(
+    "ask-1",
+    record("ask-1", { status: "running", answer: "old", startedAt: 10 }),
+  );
+
+  const release = holdNextList(host);
+  const refreshed = store.refreshAll();
+  await tick();
+  // The event channel settles and replaces the answer while the list GET is
+  // still carrying the previous running snapshot.
+  const settled = record("ask-1", {
+    status: "done",
+    answer: "new final answer",
+    startedAt: 10,
+    finishedAt: 2000,
+  });
+  host.state.records.set("ask-1", settled);
+  host.state.emit({ type: ASK_EVENTS.record, record: settled });
+  assert.equal(store.find("ask-1").status, "done");
+  assert.equal(store.find("ask-1").answer, "new final answer");
+  assert.deepEqual(store.counts(), { global: 0, sessions: {} });
+
+  release();
+  await refreshed;
+  const row = store.find("ask-1");
+  assert.equal(row.status, "done");
+  assert.equal(row.answer, "new final answer");
+  assert.equal(row.finishedAt, 2000);
+  assert.deepEqual(store.counts(), { global: 0, sessions: {} });
+  assert.equal(cache.state.records[0].status, "done");
+  assert.equal(cache.state.records[0].answer, "new final answer");
+  store.dispose();
+});
+
+test("a stale session refresh cannot roll back newer streamed state either", async () => {
+  const host = fakeHost();
+  const cache = fakeCache([
+    record("ask-1", { status: "running", answer: "old", startedAt: 10 }),
+  ]);
+  const { store } = makeStore(host, { cache });
+  host.state.records.set(
+    "ask-1",
+    record("ask-1", { status: "running", answer: "old", startedAt: 10 }),
+  );
+
+  const release = holdNextList(host);
+  const refreshed = store.refresh("s1");
+  await tick();
+  const settled = record("ask-1", {
+    status: "done",
+    answer: "new final answer",
+    startedAt: 10,
+    finishedAt: 2000,
+  });
+  host.state.records.set("ask-1", settled);
+  host.state.emit({ type: ASK_EVENTS.record, record: settled });
+
+  release();
+  await refreshed;
+  assert.equal(store.find("ask-1").status, "done");
+  assert.equal(store.find("ask-1").answer, "new final answer");
+  assert.deepEqual(store.counts(), { global: 0, sessions: {} });
+  store.dispose();
+});
+
+test("a stale empty refresh cannot abort a record created before it returns", async () => {
+  const host = fakeHost();
+  const { store, cache } = makeStore(host);
+  const release = holdNextList(host);
+  const refreshed = store.refreshAll();
+  await tick();
+
+  const created = store.ask("s1", "fresh question");
+  await tick();
+  await tick();
+  // The POST has settled and released its pending guard before the old list
+  // arrives; the list snapshot predates the new record entirely.
+  assert.ok(host.state.records.has(created.id));
+  release();
+  await refreshed;
+
+  const row = store.find(created.id);
+  assert.equal(row?.status, "running");
+  assert.equal(row.sessionId, "s1");
+  assert.deepEqual(store.counts(), { global: 1, sessions: { s1: 1 } });
+  host.state.emit({ type: ASK_EVENTS.delta, id: created.id, text: "streamed anyway" });
+  assert.equal(store.find(created.id).answer, "streamed anyway");
+  assert.equal(cache.state.records.some((item) => item.id === created.id), true);
+  store.dispose();
+});
+
+test("a stale refresh cannot restore the previous turn over a completed regenerate", async () => {
+  const host = fakeHost();
+  const previous = record("ask-1", {
+    status: "done",
+    answer: "previous answer",
+    startedAt: 10,
+    finishedAt: 20,
+  });
+  const cache = fakeCache([previous]);
+  const { store } = makeStore(host, { cache });
+  host.state.records.set("ask-1", previous);
+
+  const release = holdNextList(host);
+  const refreshed = store.refreshAll();
+  await tick();
+  assert.equal(await store.regenerate("s1", "ask-1", ""), true);
+  assert.equal(store.find("ask-1").status, "running");
+  assert.equal(store.find("ask-1").answer, "");
+  assert.deepEqual(store.counts(), { global: 1, sessions: { s1: 1 } });
+
+  release();
+  await refreshed;
+  assert.equal(store.find("ask-1").status, "running");
+  assert.equal(store.find("ask-1").answer, "");
+  assert.deepEqual(store.counts(), { global: 1, sessions: { s1: 1 } });
+  host.state.emit({ type: ASK_EVENTS.delta, id: "ask-1", text: "fresh attempt" });
+  assert.equal(store.find("ask-1").answer, "fresh attempt");
+  store.dispose();
+});
+
+test("a clear during a refresh is not undone by the older list snapshot", async () => {
+  const host = fakeHost();
+  const old = record("ask-1", { status: "done", answer: "old", startedAt: 10 });
+  const cache = fakeCache([old]);
+  const { store } = makeStore(host, { cache });
+  host.state.records.set("ask-1", old);
+
+  const release = holdNextList(host);
+  const refreshed = store.refreshAll();
+  await tick();
+  await store.clearRecords();
+  assert.deepEqual(store.records(), []);
+  release();
+  await refreshed;
+  assert.deepEqual(store.records(), []);
+  assert.deepEqual(cache.state.records, []);
+  assert.deepEqual(store.counts(), { global: 0, sessions: {} });
+  store.dispose();
+});
+
+test("events before and after a refresh stay in order with the list snapshot", async () => {
+  const host = fakeHost();
+  const cache = fakeCache([
+    record("first", { status: "running", answer: "old", startedAt: 10 }),
+  ]);
+  const { store } = makeStore(host, { cache });
+  // An event that settled before the request was made is already part of the
+  // snapshot; the refresh keeps the settled state and its zero running count.
+  const settledBefore = record("first", {
+    status: "done",
+    answer: "settled before request",
+    startedAt: 10,
+    finishedAt: 100,
+  });
+  host.state.records.set("first", settledBefore);
+  host.state.emit({ type: ASK_EVENTS.record, record: settledBefore });
+  await store.refreshAll();
+  assert.equal(store.find("first").status, "done");
+  assert.equal(store.find("first").answer, "settled before request");
+  assert.deepEqual(store.counts(), { global: 0, sessions: {} });
+
+  // An event after the response still lands on top of the refreshed row.
+  const running = record("second", { status: "running", startedAt: 20 });
+  host.state.records.set("second", running);
+  await store.refreshAll();
+  assert.equal(store.find("second").status, "running");
+  host.state.emit({ type: ASK_EVENTS.delta, id: "second", text: "late chunk" });
+  host.state.emit({
+    type: ASK_EVENTS.record,
+    record: { ...store.find("second"), status: "done", finishedAt: 200 },
+  });
+  assert.equal(store.find("second").status, "done");
+  assert.equal(store.find("second").answer, "late chunk");
+  assert.deepEqual(store.counts(), { global: 0, sessions: {} });
+  store.dispose();
+});
+
+test("refresh still reconciles host deletions, orphans, and live text after a race", async () => {
+  const host = fakeHost();
+  const cache = fakeCache([
+    record("live", { status: "running", answer: "local stream", startedAt: 30 }),
+    record("deleted", { status: "done", answer: "host removed me", startedAt: 20 }),
+    record("ghost", { status: "running", answer: "not on host", startedAt: 10 }),
+  ]);
+  const { store } = makeStore(host, { cache });
+  host.state.records.set(
+    "live",
+    record("live", { status: "running", answer: "stale host copy", startedAt: 30 }),
+  );
+
+  // A refresh whose snapshot still carries an older running copy must keep the
+  // live local text while it settles unrelated records normally.
+  const release = holdNextList(host);
+  const stale = store.refreshAll();
+  await tick();
+  host.state.records.set(
+    "live",
+    record("live", { status: "running", answer: "still stale on host", startedAt: 30 }),
+  );
+  release();
+  await stale;
+  assert.equal(store.find("live").answer, "local stream");
+  assert.equal(store.find("deleted"), null);
+  assert.equal(store.find("ghost").status, "aborted");
+  assert.deepEqual(store.counts(), { global: 1, sessions: { s1: 1 } });
+
+  // A later refresh must still apply the authoritative host view.
+  host.state.records.set(
+    "live",
+    record("live", {
+      status: "done",
+      answer: "host final",
+      startedAt: 30,
+      finishedAt: 3000,
+    }),
+  );
+  await store.refreshAll();
+  assert.equal(store.find("live").status, "done");
+  assert.equal(store.find("live").answer, "host final");
+  assert.deepEqual(store.counts(), { global: 0, sessions: {} });
+  store.dispose();
+});
+
+test("concurrent session and full refreshes keep the newest snapshot without dropping rows", async () => {
+  for (const releaseNewestFirst of [true, false]) {
+    const host = fakeHost();
+    const cache = fakeCache([
+      record("shared", { status: "done", answer: "v1", startedAt: 10 }),
+      record("other", { status: "done", answer: "keep", sessionId: "s2", startedAt: 5 }),
+    ]);
+    const { store } = makeStore(host, { cache });
+    host.state.records.set(
+      "shared",
+      record("shared", { status: "done", answer: "v1", startedAt: 10 }),
+    );
+    host.state.records.set(
+      "other",
+      record("other", { status: "done", answer: "keep", sessionId: "s2", startedAt: 5 }),
+    );
+
+    const releaseAll = holdNextList(host);
+    const allTask = store.refreshAll();
+    await tick();
+    // The host moves on after the full list was captured: an updated row in
+    // s1 and a new s1 row the old full snapshot does not contain.
+    host.state.records.set(
+      "shared",
+      record("shared", { status: "done", answer: "v2", startedAt: 10 }),
+    );
+    host.state.records.set(
+      "fresh",
+      record("fresh", { status: "done", answer: "new", startedAt: 20 }),
+    );
+    const releaseSession = holdNextList(host);
+    const sessionTask = store.refresh("s1");
+    await tick();
+
+    const finish = async (release, task) => {
+      release();
+      await task;
+    };
+    if (releaseNewestFirst) {
+      await finish(releaseSession, sessionTask);
+      assert.equal(store.find("shared").answer, "v2");
+      assert.equal(store.find("fresh").answer, "new");
+      await finish(releaseAll, allTask);
+    } else {
+      await finish(releaseAll, allTask);
+      await finish(releaseSession, sessionTask);
+    }
+
+    assert.equal(store.find("shared").answer, "v2");
+    assert.equal(store.find("fresh").answer, "new");
+    assert.equal(store.find("other").answer, "keep");
+    assert.equal(store.records().length, 3);
+    assert.deepEqual(store.counts(), { global: 0, sessions: {} });
+    store.dispose();
+  }
 });
 
 test("ensureAll throttles the cross-session list read", async () => {

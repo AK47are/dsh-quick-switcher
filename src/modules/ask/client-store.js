@@ -246,6 +246,29 @@ export function createAskStore({
   const refreshing = new Map();
   /** Records whose create or regenerate POST has not settled yet. */
   const pending = new Set();
+  /**
+   * Monotonic client clock for state the host list may not reflect yet.
+   *
+   * `mutatedAt` records when each row last changed locally through an event, a
+   * POST response, or an optimistic edit. A refresh captures the clock before
+   * sending its GET. The host samples the list at some unknown point between
+   * that send and the response, so a row mutated after the capture can be newer
+   * than the snapshot and the snapshot must not overwrite or remove it.
+   *
+   * `snapshotSeq` stamps each row with the highest refresh generation that has
+   * applied a snapshot decision to it. A session refresh and a full refresh
+   * overlap, and their responses can arrive in either order; an older request
+   * must not replace what a newer request already established. `clearedAt` is
+   * the clock value of the last local clear, so a snapshot requested before it
+   * cannot resurrect removed rows.
+   */
+  let mutationClock = 0;
+  const mutatedAt = new Map();
+  const snapshotSeq = new Map();
+  let refreshGeneration = 0;
+  let countsGeneration = 0;
+  let countsMutationClock = -1;
+  let clearedAt = 0;
   let disposed = false;
   let lastDeltaEmit = -Infinity;
   let lastPersistAt = -Infinity;
@@ -297,6 +320,25 @@ export function createAskStore({
 
   function find(id) {
     return items.find((item) => item.id === id) ?? null;
+  }
+
+  /** Mark one row as locally changed at the current point on the clock. */
+  function markMutated(id) {
+    mutationClock += 1;
+    mutatedAt.set(id, mutationClock);
+  }
+
+  /** Advance the clock for a host sync that can affect running counts. */
+  function markClock() {
+    mutationClock += 1;
+  }
+
+  /** Record a clear that completed locally, independent of any list snapshot. */
+  function markCleared() {
+    mutationClock += 1;
+    clearedAt = mutationClock;
+    mutatedAt.clear();
+    snapshotSeq.clear();
   }
 
   function entriesOf(sessionId) {
@@ -459,10 +501,18 @@ export function createAskStore({
     items.sort((left, right) => (right.startedAt ?? 0) - (left.startedAt ?? 0));
   }
 
-  /** Replace or insert one authoritative record and keep the counts in step. */
-  function upsert(value, { fromHost = false } = {}) {
+  /**
+   * Replace or insert one authoritative record and keep the counts in step.
+   *
+   * A snapshot application is still an authoritative host row, but it is not a
+   * local mutation: an older snapshot response may not claim to be newer than
+   * a later snapshot that already updated the same row. Only events, POST
+   * responses, and optimistic edits stamp a row on the local mutation clock.
+   */
+  function upsert(value, { fromHost = false, fromSnapshot = false } = {}) {
     const record = normalizeAskRecord(value, { keepRunning: true });
     if (record === null) return null;
+    if (!fromSnapshot) markMutated(record.id);
     const index = items.findIndex((item) => item.id === record.id);
     const previous = index < 0 ? null : items[index];
     if (previous !== null && previous.status === "running" && record.status !== "running") {
@@ -522,6 +572,7 @@ export function createAskStore({
     if (current.status !== "running") return;
     const previous = typeof current[field] === "string" ? current[field] : "";
     items[index] = { ...current, [field]: previous + text };
+    markMutated(id);
     persistStreaming();
     const at = now();
     if (at - lastDeltaEmit < ASK_DELTA_EMIT_MS) return;
@@ -531,6 +582,10 @@ export function createAskStore({
 
   /** Reconcile a reconnection: cached running rows the host does not know are dead. */
   function applyHello(payload) {
+    // A hello carries a fresh running-count snapshot even when no cached row
+    // changes; an in-flight list response must recount instead of restoring
+    // the counts it captured earlier.
+    markClock();
     const runningIds = new Set(Array.isArray(payload?.runningIds) ? payload.runningIds : []);
     const settledById = new Map();
     for (const entry of Array.isArray(payload?.settled) ? payload.settled : []) {
@@ -553,12 +608,14 @@ export function createAskStore({
           finishedAt: typeof known.finishedAt === "number" ? known.finishedAt : now(),
         });
         items[index] = next;
+        markMutated(record.id);
         lastSettled = settledSummary(next);
         changed = true;
         continue;
       }
       const next = cancelledAskRetry({ ...record, status: "aborted", finishedAt: now() });
       items[index] = next;
+      markMutated(record.id);
       lastSettled = settledSummary(next);
       changed = true;
     }
@@ -598,6 +655,7 @@ export function createAskStore({
       return;
     }
     if (payload.type === ASK_EVENTS.cleared) {
+      markCleared();
       items.length = 0;
       counts.global = 0;
       counts.sessions.clear();
@@ -627,6 +685,7 @@ export function createAskStore({
       finishedAt: now(),
     });
     items[index] = next;
+    markMutated(id);
     lastSettled = settledSummary(next);
     recount();
     persistNow();
@@ -678,6 +737,7 @@ export function createAskStore({
     if (!canAsk(sessionId)) return null;
     const record = createRecord(sessionId, text);
     items.unshift(record);
+    markMutated(record.id);
     pending.add(record.id);
     recount();
     emit();
@@ -728,6 +788,7 @@ export function createAskStore({
       retry: null,
     };
     items[index] = next;
+    markMutated(id);
     sortItems();
     pending.add(id);
     recount();
@@ -826,6 +887,7 @@ export function createAskStore({
   async function clearRecords() {
     const response = await request(ASK_CLEAR_PATH, postInit({}));
     await payloadOf(response);
+    markCleared();
     items.length = 0;
     counts.global = 0;
     counts.sessions.clear();
@@ -851,6 +913,8 @@ export function createAskStore({
 
   async function doRefresh(scope) {
     const all = scope === ALL_SESSIONS;
+    const generation = (refreshGeneration += 1);
+    const mutationsAtStart = mutationClock;
     const response = await request(
       all
         ? ASK_RECORDS_PATH
@@ -858,54 +922,97 @@ export function createAskStore({
       { method: "GET" },
     );
     const payload = await payloadOf(response);
+    if (disposed) return;
+    // A clear after this request started can be newer than the snapshot (or
+    // the snapshot may already be empty): applying either direction is unsafe,
+    // so leave the cleared store alone and let the next refresh reconcile.
+    if (clearedAt > mutationsAtStart) return;
     const records = Array.isArray(payload?.records) ? payload.records : [];
     const seen = new Set();
+    const isLocallyNewer = (id) =>
+      pending.has(id) || (mutatedAt.get(id) ?? 0) > mutationsAtStart;
+    const isSupersededSnapshot = (id) => (snapshotSeq.get(id) ?? 0) > generation;
     for (const value of records) {
       const local = value !== null && typeof value === "object" ? find(value.id) : null;
-      // A pending create, append, or regenerate is newer than the list: the
-      // host list may still carry the settled turn from before that request.
-      if (value?.id !== undefined && pending.has(value.id)) {
-        seen.add(value.id);
+      const id = typeof value?.id === "string" ? value.id.trim() : "";
+      if (id === "") continue;
+      // A pending create, append, regenerate, or reset, or any local mutation
+      // after this request was sent, is newer than the list snapshot: the host
+      // list may still carry the state from before that change.
+      if (isLocallyNewer(id)) {
+        seen.add(id);
+        continue;
+      }
+      // A later-started refresh already established this row; an older
+      // response arriving afterwards must not replay its stale copy.
+      if (isSupersededSnapshot(id)) {
+        seen.add(id);
         continue;
       }
       // The list is written on the host's slower persistence clock, while the
       // event channel carries every delta. For a record that is still running
       // on both sides, the live local copy is newer; a list snapshot must not
       // roll it back by the last persistence window.
-      if (value?.status === "running" && local?.status === "running") {
-        seen.add(value.id);
+      if (value.status === "running" && local?.status === "running") {
+        seen.add(id);
+        snapshotSeq.set(id, generation);
         continue;
       }
-      const record = upsert(value, { fromHost: true });
-      if (record !== null) seen.add(record.id);
+      const record = upsert(value, { fromHost: true, fromSnapshot: true });
+      if (record !== null) {
+        seen.add(record.id);
+        snapshotSeq.set(record.id, generation);
+      }
     }
     for (let index = items.length - 1; index >= 0; index -= 1) {
       const record = items[index];
       if (
         (!all && record.sessionId !== scope) ||
         seen.has(record.id) ||
-        pending.has(record.id)
+        isLocallyNewer(record.id) ||
+        isSupersededSnapshot(record.id)
       ) {
         continue;
       }
+      // This snapshot is the newest authority for the row and it confirms the
+      // host does not own it: mark a live-looking orphan stopped, or forget a
+      // settled record the host actually deleted.
       if (record.status === "running") {
         const next = cancelledAskRetry({ ...record, status: "aborted", finishedAt: now() });
         items[index] = next;
         lastSettled = settledSummary(next);
-        adjustCounts(record, next);
+        snapshotSeq.set(record.id, generation);
       } else {
         items.splice(index, 1);
+        snapshotSeq.set(record.id, generation);
       }
     }
-    setCountsFromHost(payload?.counts);
-    for (const id of pending) {
-      if (seen.has(id)) continue;
-      const record = find(id);
-      if (record?.status === "running") adjustCounts(null, record);
+    // The host counts include running jobs this page has not listed yet, so
+    // they are the better quiet-state total. When local state changed after
+    // this request started, or a mutation is still pending, the snapshot's
+    // counts may be stale; derive the counts from the rows actually held.
+    const hasNewerLocal = mutationClock > mutationsAtStart || pending.size > 0;
+    if (generation > countsGeneration && !hasNewerLocal) {
+      setCountsFromHost(payload?.counts);
+      countsGeneration = generation;
+      countsMutationClock = mutationClock;
+    } else if (countsMutationClock !== mutationClock || pending.size > 0) {
+      recount();
     }
     persistNow();
     emit();
     publishActivity();
+  }
+
+  /** Drop per-row refresh bookkeeping once no in-flight response can need it. */
+  function pruneRefreshState() {
+    if (refreshing.size > 0) return;
+    for (const id of snapshotSeq.keys()) {
+      if (find(id) === null) snapshotSeq.delete(id);
+    }
+    for (const id of mutatedAt.keys()) {
+      if (find(id) === null) mutatedAt.delete(id);
+    }
   }
 
   function refreshScope(scope) {
@@ -918,6 +1025,7 @@ export function createAskStore({
       .finally(() => {
         refreshing.delete(scope);
         lastRefresh.set(scope, now());
+        pruneRefreshState();
       });
     refreshing.set(scope, task);
     return task;

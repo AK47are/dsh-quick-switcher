@@ -13,6 +13,7 @@ import {
   ASK_USAGE_PATH,
   FORK_PATH,
 } from "../src/modules/ask/shared.js";
+import { weighAskRecords } from "../src/modules/ask/storage.js";
 
 /** A Fetch `Response` double with the two fields the store reads. */
 function response(status, payload) {
@@ -860,6 +861,46 @@ test("concurrent session and full refreshes keep the newest snapshot without dro
     assert.deepEqual(store.counts(), { global: 0, sessions: {} });
     store.dispose();
   }
+});
+
+test("cache trimming keeps host records visible in the shared store", async () => {
+  const host = fakeHost();
+  const answer = "a".repeat(200_000);
+  const hostRecords = [1, 2, 3, 4].map((order) =>
+    record(`ask-${order}`, {
+      status: "done",
+      answer,
+      startedAt: order,
+      finishedAt: order + 10,
+    }),
+  );
+  const hostBytes = hostRecords.reduce(
+    (total, item) => total + Buffer.byteLength(JSON.stringify(item), "utf8"),
+    0,
+  );
+  const limit = 1024 * 1024;
+  assert.ok(hostBytes < limit, String(hostBytes));
+  assert.ok(weighAskRecords(hostRecords).bytes > limit);
+  for (const item of hostRecords) host.state.records.set(item.id, item);
+
+  const { store, cache } = makeStore(host, { recordLimit: limit });
+  await store.refreshAll();
+
+  assert.deepEqual(
+    store.records().map((item) => item.id),
+    ["ask-4", "ask-3", "ask-2", "ask-1"],
+  );
+  assert.equal(cache.state.records.length, 2);
+  assert.deepEqual(
+    cache.state.records.map((item) => item.id),
+    ["ask-4", "ask-3"],
+  );
+  assert.ok(weighAskRecords(cache.state.records).bytes <= limit);
+  // The bounded browser cache must not narrow later refreshes either.
+  await store.refreshAll();
+  assert.equal(store.records().length, 4);
+  assert.ok(weighAskRecords(cache.state.records).bytes <= limit);
+  store.dispose();
 });
 
 test("ensureAll throttles the cross-session list read", async () => {

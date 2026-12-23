@@ -388,14 +388,11 @@ export function createAskStore({
 
   function persistNow() {
     if (disposed) return;
-    const limited = trimAskRecordsToLimit(items, readLimit());
-    if (limited.length !== items.length) {
-      items.length = 0;
-      items.push(...limited);
-      recount();
-      emit();
-    }
-    cache.save(items);
+    // The in-memory list is the shared projection of every host record this
+    // page knows about; the browser document is only a reload cache with a
+    // smaller, UTF-16-measured budget. Trim the saved copy alone so evicting
+    // cache rows never hides settled records the host still owns.
+    cache.save(trimAskRecordsToLimit(items, readLimit()));
     lastPersistAt = now();
   }
 

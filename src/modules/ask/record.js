@@ -446,22 +446,44 @@ export function weighAskRecords(records) {
   return { count: list.length, text, units: text.length, bytes: text.length * 2 };
 }
 
-/** Drop the oldest settled records until the document fits the chosen cap. */
+/**
+ * Drop the oldest settled records until the document fits the chosen cap.
+ *
+ * Each record is serialized once. Re-weighing the whole list and splicing the
+ * array after every dropped row grows quadratically when a large host list
+ * exceeds the smaller browser cache budget. The result is the same document
+ * as measuring `serializeAskRecords` directly: brackets, commas, and two bytes
+ * per UTF-16 code unit.
+ */
 export function trimAskRecordsToLimit(records, limit) {
   const list = Array.isArray(records) ? records.slice() : [];
   if (!Number.isFinite(limit) || limit <= 0) return list;
-  while (list.length > 0 && weighAskRecords(list).bytes > limit) {
-    let dropIndex = -1;
-    for (let index = list.length - 1; index >= 0; index -= 1) {
-      if (list[index].status !== "running") {
-        dropIndex = index;
-        break;
-      }
-    }
-    if (dropIndex < 0) break;
-    list.splice(dropIndex, 1);
+  const parts = new Array(list.length);
+  let sum = 0;
+  for (let index = 0; index < list.length; index += 1) {
+    const length = JSON.stringify(persistedAskRecord(list[index])).length;
+    parts[index] = length;
+    sum += length;
   }
-  return list;
+  const settledFromOldest = [];
+  for (let index = list.length - 1; index >= 0; index -= 1) {
+    if (list[index].status !== "running") settledFromOldest.push(index);
+  }
+  let count = list.length;
+  let dropCursor = 0;
+  while (
+    count > 0 &&
+    dropCursor < settledFromOldest.length &&
+    (2 + sum + Math.max(0, count - 1)) * 2 > limit
+  ) {
+    const dropIndex = settledFromOldest[dropCursor];
+    dropCursor += 1;
+    sum -= parts[dropIndex];
+    parts[dropIndex] = -1;
+    count -= 1;
+  }
+  if (count === list.length) return list;
+  return list.filter((_record, index) => parts[index] !== -1);
 }
 
 /** How many records the cap holds at the current average length, or null. */

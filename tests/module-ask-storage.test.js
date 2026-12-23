@@ -387,6 +387,38 @@ test("the byte cap never drops a running record", () => {
   );
 });
 
+test("the byte cap keeps interleaved running records in place and drops settled ones oldest first", () => {
+  const newestRunning = stored({
+    id: "run-new",
+    status: "running",
+    startedAt: 4,
+    answer: "r".repeat(120),
+  });
+  const oldestSettled = stored({ id: "old", startedAt: 1, answer: "o".repeat(120) });
+  const olderRunning = stored({
+    id: "run-old",
+    status: "running",
+    startedAt: 2,
+    answer: "q".repeat(120),
+  });
+  const middleSettled = stored({ id: "mid", startedAt: 3, answer: "m".repeat(120) });
+  const records = [newestRunning, oldestSettled, olderRunning, middleSettled];
+  const limit = weighAskRecords([newestRunning, olderRunning]).bytes;
+
+  const kept = trimAskRecordsToLimit(records, limit);
+  assert.deepEqual(
+    kept.map((record) => record.id),
+    ["run-new", "run-old"],
+  );
+  assert.ok(weighAskRecords(kept).bytes <= limit);
+  // Running rows are exempt even when they alone exceed the cap.
+  const tooSmall = Math.floor(limit / 2);
+  assert.deepEqual(
+    trimAskRecordsToLimit(records, tooSmall).map((record) => record.id),
+    ["run-new", "run-old"],
+  );
+});
+
 test("storage round-trips records through a storage-like object", () => {
   const storage = memoryStorage();
   const facade = createAskCacheStorage({ storage });

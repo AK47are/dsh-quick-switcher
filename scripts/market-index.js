@@ -40,9 +40,10 @@ export const PLUGIN_TEMPLATE = {
 
 /* Plugin-level descriptions are shared by every listed version. This is the
  * exact 1.8.0 listing carried by the committed index before the template was
- * corrected. It stays accepted until release preparation regenerates the
- * listing for a new version; any other text is template drift and fails
- * --check. */
+ * corrected. It is accepted only while package.json still names 1.8.0, so a
+ * later version cannot quietly fall back to the old text; any other drift from
+ * the template fails --check. */
+export const LEGACY_LISTING_VERSION = "1.8.0";
 export const LEGACY_PLUGIN_DESCRIPTIONS = [
   {
     en: "One search surface for sessions, workspaces, opening or creating a workspace from a directory path, commands, input history, main panels, workspace file previews, archived sessions, a side question that keeps running in the host with follow-ups, and side question records across every workspace from ??.",
@@ -221,8 +222,11 @@ function assertRawVersionOrder(rawVersions, parsedVersions, name) {
   }
 }
 
-function assertPluginListing(rawPlugin) {
-  const candidates = [PLUGIN_TEMPLATE.description, ...LEGACY_PLUGIN_DESCRIPTIONS];
+function assertPluginListing(rawPlugin, pkg) {
+  const isLegacyListingRelease = pkg.version === LEGACY_LISTING_VERSION;
+  const candidates = isLegacyListingRelease
+    ? [PLUGIN_TEMPLATE.description, ...LEGACY_PLUGIN_DESCRIPTIONS]
+    : [PLUGIN_TEMPLATE.description];
   const matchesTemplate = candidates.some((description) => {
     const expected = {
       name: rawPlugin.name,
@@ -246,8 +250,8 @@ function assertPluginListing(rawPlugin) {
  * would write, every publishTimestamp is positive Unix seconds that do not run
  * backwards toward older versions, versions are stored in validator order,
  * legacy git pins stay reachable ancestors and are confined to pre-npm
- * versions, and the plugin listing matches the current template or the frozen
- * published 1.8.0 copy.
+ * versions, and the plugin listing matches the current template, with the
+ * frozen 1.8.0 copy accepted only while package.json still names 1.8.0.
  */
 export function checkIndex(index, pkg, { verifyGitPin = assertGitPin } = {}) {
   const parsed = parseMarketIndex(index, indexUrl);
@@ -277,7 +281,7 @@ export function checkIndex(index, pkg, { verifyGitPin = assertGitPin } = {}) {
       );
     }
   }
-  assertPluginListing(rawEntry);
+  assertPluginListing(rawEntry, pkg);
   for (const listed of rawEntry.versions) {
     if (listed.source.type !== "git") continue;
     if (isNpmOnlyVersion(listed.version)) {

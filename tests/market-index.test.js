@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  LEGACY_LISTING_VERSION,
   LEGACY_PLUGIN_DESCRIPTIONS,
   PLUGIN_TEMPLATE,
   addVersion,
@@ -396,7 +397,7 @@ test("--check rejects timestamp drift and non-canonical version order", () => {
 test("--check accepts the fixed template and published legacy copy but rejects stale listing drift", () => {
   const legacyCopy = structuredClone(realIndex);
   listedPlugin(legacyCopy).description = structuredClone(LEGACY_PLUGIN_DESCRIPTIONS[0]);
-  assert.doesNotThrow(() => checkIndex(legacyCopy, currentPkg()));
+  assert.doesNotThrow(() => checkIndex(legacyCopy, { ...structuredClone(realPkg), version: LEGACY_LISTING_VERSION }));
 
   const fixedCopy = structuredClone(realIndex);
   listedPlugin(fixedCopy).description = structuredClone(PLUGIN_TEMPLATE.description);
@@ -416,4 +417,18 @@ test("--check accepts the fixed template and published legacy copy but rejects s
   const keywordDrift = structuredClone(realIndex);
   listedPlugin(keywordDrift).metadata.keywords.push("fake capability");
   assert.throws(() => checkIndex(keywordDrift, currentPkg()), /does not match the generator template/);
+});
+
+test("--check requires the current template once package.json leaves the legacy release", () => {
+  assert.notEqual(pkgNext.version, LEGACY_LISTING_VERSION);
+  const generated = addVersion(realIndex, pkgNext, PUBLISH_TIME);
+  assert.doesNotThrow(() => checkIndex(generated, pkgNext));
+
+  const reverted = structuredClone(generated);
+  listedPlugin(reverted).description = structuredClone(LEGACY_PLUGIN_DESCRIPTIONS[0]);
+  assert.throws(() => checkIndex(reverted, pkgNext), /does not match the generator template/);
+
+  const legacyAtBaseline = structuredClone(realIndex);
+  listedPlugin(legacyAtBaseline).description = structuredClone(LEGACY_PLUGIN_DESCRIPTIONS[0]);
+  assert.doesNotThrow(() => checkIndex(legacyAtBaseline, { ...structuredClone(realPkg), version: LEGACY_LISTING_VERSION }));
 });

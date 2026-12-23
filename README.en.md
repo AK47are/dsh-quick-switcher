@@ -2,8 +2,6 @@ English | [中文](https://github.com/AK47are/dsh-quick-switcher/blob/main/READM
 
 Quick switcher turns one input box into the search surface for the whole DSH session: jump between sessions and workspaces, open or create a workspace from a directory path, run any application command, refill the prompt box from your history, open a main panel or a tab or plugin detail page inside Plugins, preview workspace files, recover archived sessions, ask a side question that stays out of the main conversation and keeps running, with follow-ups, in the host, and review side-question records from every workspace. It is keyboard first, and every mode can be switched off in Settings.
 
-![The command mode over a session page](https://raw.githubusercontent.com/AK47are/dsh-quick-switcher/main/.agents/docs/assets/overview.png)
-
 ## Modes
 
 Each mode is a list behind the same input box, and a trigger character at the start switches the list:
@@ -72,13 +70,9 @@ Press Ctrl+Shift+K to open the panel, or ⇧⌘K on macOS; Linux Web has no defa
 - Further typing in Side question records filters the first question, workspace title and path, owning session title and session ID with the whole-query fuzzy matcher. Answers and follow-up questions are not searched, and running work stays first. Choosing a row opens the owning session and hands it to the existing side-question detail; Esc there returns to that session's local `?` list
 - Side question records is an independent module that is on by default, with its own "Quick switcher: Side question records" command and default-mode entry. Turning only this module off makes `??text` ask the current session `?text` again; turning off Side questions leaves this module claiming `??` with an explanation, and it recovers when Side questions is turned back on
 
-![The module switches in Settings](https://raw.githubusercontent.com/AK47are/dsh-quick-switcher/main/.agents/docs/assets/settings-modules.png)
-
 ## Side question
 
 Type `?` or `？` and the question, then press Enter. The answer streams into the list and uses the same Markdown renderer as the session panel, so tables, task lists, math and code highlighting match the main conversation. When the model returns reasoning, a collapsed thinking block appears above the answer, previewing the latest completed paragraph's first line and opening to the full reasoning.
-
-![Side-question detail: the answer streams into the list](https://raw.githubusercontent.com/AK47are/dsh-quick-switcher/main/.agents/docs/assets/side-question.png)
 
 - While the main session runs, the question carries the current step and its generating text; when idle it carries the persisted history
 - A record can take follow-ups: the list always shows the first question, and the detail shows the earlier exchanges and their collapsed thinking in order; `A` unlocks the input, and Enter appends the question to the same record. A follow-up replays the main-session snapshot frozen at the first question plus the exchanges so far, so later changes in the main session do not leak in; after Enter sends or Esc cancels, focus returns to the answer area and the read-only input keeps no caret

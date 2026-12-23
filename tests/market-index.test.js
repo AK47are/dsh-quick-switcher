@@ -237,7 +237,7 @@ test("appending a version preserves every legacy git and npm entry verbatim", ()
   assert.equal(withOtherNext.plugins[1].name, realPkg.name);
 });
 
-test("bilingual templates describe Plugins sub-pages and ?? records across workspaces", () => {
+test("bilingual templates cover Plugins sub-pages and ?? workspace records in generated listings", () => {
   const { en, zh } = PLUGIN_TEMPLATE.description;
   assert.match(en, /sub-pages inside Plugins/);
   assert.match(en, /side question records across every workspace/);
@@ -249,18 +249,42 @@ test("bilingual templates describe Plugins sub-pages and ?? records across works
   assert.match(zh, /用 \?\? /);
   assert.match(zh, /侧问与追问/);
 
-  const packageDescription = JSON.parse(readFileSync(packagePath, "utf8")).description;
-  assert.ok(packageDescription.includes("sub-pages inside Plugins"));
-  assert.ok(packageDescription.includes("side question records across every workspace from ??"));
-  const readmeZh = readFileSync(join(root, "README.md"), "utf8");
-  const readmeEn = readFileSync(join(root, "README.en.md"), "utf8");
-  assert.ok(readmeZh.includes("跨全部工作区回看侧问记录"));
-  assert.ok(readmeZh.includes("插件页的标签页与具体插件页"));
-  assert.ok(readmeEn.includes("review side-question records from every workspace"));
-  assert.ok(readmeEn.includes("a tab or plugin detail page inside Plugins"));
-
   const generated = listedPlugin(addVersion(realIndex, pkgNext, PUBLISH_TIME));
   assert.deepEqual(generated.description, { en, zh });
+});
+
+test("package summary fits the npm budget and names Plugins sub-pages and ?? workspace records", () => {
+  const description = realPkg.description;
+  assert.equal(typeof description, "string");
+  assert.ok(description.trim().length > 0);
+  assert.ok(
+    description.length <= 255,
+    `package.json description is ${description.length} characters; npm surfaces truncate beyond 255`,
+  );
+  assert.match(description, /#/u, "package summary should name the # page trigger");
+  assert.match(description, /Plugins/iu, "package summary should mention Plugins");
+  assert.match(description, /sub[-\s]?pages?/iu, "package summary should mention Plugins sub-pages");
+  assert.match(description, /\?\?/u, "package summary should name the ?? side-question records trigger");
+  assert.match(description, /side[-\s]?questions?\s+records?/iu, "package summary should mention side-question records");
+  assert.match(description, /workspaces?/iu, "package summary should mention the workspaces those records span");
+});
+
+test("README docs keep stable semantic markers for both new capabilities", () => {
+  const readmeZh = readFileSync(join(root, "README.md"), "utf8");
+  const readmeEn = readFileSync(join(root, "README.en.md"), "utf8");
+
+  assert.ok(readmeZh.includes("`#`"), "README.md should document the # page trigger");
+  assert.match(readmeZh, /插件详情页|插件子页|具体插件页|插件页的标签页/u, "README.md should describe Plugins sub-pages");
+  assert.ok(readmeZh.includes("`??`"), "README.md should document the ?? side-question records trigger");
+  assert.match(readmeZh, /侧问记录/u, "README.md should name side-question records");
+  assert.match(readmeZh, /(?:跨|全部|所有|每个)工作区/u, "README.md should say the records span workspaces");
+
+  assert.ok(readmeEn.includes("`#`"), "README.en.md should document the # page trigger");
+  assert.match(readmeEn, /Plugins/u, "README.en.md should mention Plugins");
+  assert.match(readmeEn, /sub[-\s]?pages?|plugin detail pages?|contributed tabs?/iu, "README.en.md should describe Plugins sub-pages");
+  assert.ok(readmeEn.includes("`??`"), "README.en.md should document the ?? side-question records trigger");
+  assert.match(readmeEn, /side[-\s]?question\s+records?/iu, "README.en.md should name side-question records");
+  assert.match(readmeEn, /every\s+(?:openable\s+)?workspace|across\s+(?:all\s+|every\s+)?workspaces?/iu, "README.en.md should say the records span workspaces");
 });
 
 test("--check accepts the committed index without a publish time and never writes", (t) => {

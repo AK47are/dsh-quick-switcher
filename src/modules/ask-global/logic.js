@@ -48,6 +48,31 @@ function askRecordTitle(record) {
   return typeof record.question === "string" ? record.question : "";
 }
 
+/**
+ * Summarize only the record fields the global list renders.
+ *
+ * The shell calls the view on every store notification, including answer and
+ * reasoning chunks that never reach this list. Comparing this signature lets a
+ * render tell a structural change (new row, title, order, status) from a
+ * content-only stream update, so it does not request the full host list again
+ * just because an answer grew.
+ */
+function recordsListSignature(records) {
+  let text = "";
+  for (const record of records) {
+    if (record === null || typeof record !== "object") continue;
+    const id = typeof record.id === "string" ? record.id : "";
+    const sessionId = typeof record.sessionId === "string" ? record.sessionId : "";
+    const status = typeof record.status === "string" ? record.status : "";
+    const startedAt = typeof record.startedAt === "number" ? String(record.startedAt) : "";
+    const title = askRecordTitle(record);
+    text += `${id.length}:${id}|${sessionId.length}:${sessionId}`;
+    text += `|${status.length}:${status}|${startedAt.length}:${startedAt}`;
+    text += `|${title.length}:${title}\n`;
+  }
+  return text;
+}
+
 /** Match the session row's visible short code without importing that module. */
 function shortIdOf(value) {
   const text = String(value ?? "")
@@ -195,6 +220,19 @@ export function filterAskRecords(entries, query) {
  * the settings warning without adding a dependency interlock to the registry.
  */
 export function createAskRecordsView({ api, runtimeShared, originsShared }) {
+  const fallbackPanel = {};
+  const gates = new WeakMap();
+
+  function gateFor(panel) {
+    const key = panel !== null && typeof panel === "object" ? panel : fallbackPanel;
+    let gate = gates.get(key);
+    if (gate === undefined) {
+      gate = { runtime: null, signature: null, needsRefresh: true };
+      gates.set(key, gate);
+    }
+    return gate;
+  }
+
   function openEntry(runtime, entry, panel) {
     panel.setError(null);
     try {
@@ -228,7 +266,7 @@ export function createAskRecordsView({ api, runtimeShared, originsShared }) {
     }
   }
 
-  return function askRecordsView(state, panel) {
+  function askRecordsView(state, panel) {
     const filter = typeof state?.filter === "string" ? state.filter : "";
     const hasFilter = filter.trim() !== "";
     const closeHint = { keys: ["Esc"], label: api.t("hintClose") };
@@ -237,6 +275,7 @@ export function createAskRecordsView({ api, runtimeShared, originsShared }) {
       searchAria: api.t("searchAriaAskRecords"),
       listLabel: api.t("listLabelAskRecords"),
     };
+    const gate = gateFor(panel);
     const runtime = runtimeShared.getSnapshot();
     if (
       runtime === null ||
@@ -247,6 +286,9 @@ export function createAskRecordsView({ api, runtimeShared, originsShared }) {
       runtime.store === undefined ||
       typeof runtime.store.records !== "function"
     ) {
+      gate.runtime = null;
+      gate.signature = null;
+      gate.needsRefresh = true;
       return {
         ...base,
         rows: [],
@@ -257,8 +299,22 @@ export function createAskRecordsView({ api, runtimeShared, originsShared }) {
       };
     }
 
-    runtime.store.ensureAll?.();
-    const entries = projectAskRecords(runtime.store.records(), originsShared.getSnapshot());
+    // Refresh on entering the view, after leaving and coming back, when the
+    // runtime is replaced, or when the rows this list shows actually changed.
+    // Streaming answer chunks only change hidden fields, so a render caused by
+    // them leaves the signature untouched and does not poll the host.
+    const currentRecords = runtime.store.records();
+    const signature = recordsListSignature(currentRecords);
+    const shouldRefresh =
+      gate.needsRefresh || gate.runtime !== runtime || gate.signature !== signature;
+    if (shouldRefresh) {
+      gate.needsRefresh = false;
+      gate.runtime = runtime;
+      gate.signature = signature;
+      runtime.store.ensureAll?.();
+    }
+    const records = shouldRefresh ? runtime.store.records() : currentRecords;
+    const entries = projectAskRecords(records, originsShared.getSnapshot());
     const matched = filterAskRecords(entries, filter);
     const rows = matched.map(({ entry, positions }) => {
       const meta = [
@@ -306,5 +362,12 @@ export function createAskRecordsView({ api, runtimeShared, originsShared }) {
           : [closeHint],
       count: api.t("countAskRecords", { count: rows.length }),
     };
+  }
+
+  askRecordsView.leave = (panel) => {
+    const key = panel !== null && typeof panel === "object" ? panel : fallbackPanel;
+    const gate = gates.get(key);
+    if (gate !== undefined) gate.needsRefresh = true;
   };
+  return askRecordsView;
 }

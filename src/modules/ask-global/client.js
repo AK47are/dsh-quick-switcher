@@ -50,6 +50,11 @@ export default defineModule("ask-global", (api) => {
     mount(panel) {
       const unsubscribeRuntime = runtimeShared.subscribe(() => panel.notify());
       const unsubscribeOrigins = originsShared.subscribe(() => panel.notify());
+      const globalMatcher = prefixMatcher(ASK_RECORDS_PREFIXES, {
+        id: "ask-global",
+        priority: 20,
+        view,
+      });
       return {
         styles: [STYLE],
         matchers: [
@@ -57,13 +62,20 @@ export default defineModule("ask-global", (api) => {
           // leading compatibility marks belong here whenever this module is on.
           // Turning it off unregisters this matcher and restores the old ask
           // fallback without changing the ask module.
-          prefixMatcher(ASK_RECORDS_PREFIXES, {
-            id: "ask-global",
-            priority: 20,
-            view,
-          }),
+          {
+            ...globalMatcher,
+            match(query, panelContext) {
+              const state = globalMatcher.match(query, panelContext);
+              // The registry asks every matcher on each resolve, so a query
+              // that leaves the records mode tells the view to refresh when
+              // the mode is entered again on this same open panel.
+              if (state === null) view.leave(panelContext);
+              return state;
+            },
+          },
         ],
         dispose() {
+          view.leave(panel);
           unsubscribeRuntime();
           unsubscribeOrigins();
         },

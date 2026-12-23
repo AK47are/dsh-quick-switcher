@@ -381,6 +381,80 @@ test("the records view renders available rows in running and recency order", () 
   ]);
 });
 
+test("streaming-only content updates do not request another list refresh", () => {
+  const { view, state, panel } = setupView();
+  const current = panel();
+  view({ filter: "" }, current);
+  assert.equal(state.ensured, 1);
+
+  const running = state.records.find((item) => item.id === "run");
+  for (let index = 0; index < 20; index += 1) {
+    running.answer += "streamed text ";
+    running.reasoning += "thought ";
+    view({ filter: "" }, current);
+    view({ filter: index % 2 === 0 ? "deploy" : "workspace" }, current);
+  }
+  assert.equal(state.ensured, 1);
+});
+
+test("entering, re-entering, and real row changes refresh the list", () => {
+  const { view, state, runtimeShared, panel } = setupView();
+  const current = panel();
+  view({ filter: "" }, current);
+  assert.equal(state.ensured, 1);
+  view({ filter: "" }, current);
+  assert.equal(state.ensured, 1);
+
+  // A new record from another session is a structural change.
+  state.records = [
+    ...state.records,
+    record("other", BETA, "from another session?", "running", 10_000),
+  ];
+  const added = view({ filter: "" }, current);
+  assert.equal(state.ensured, 2);
+  assert.ok(added.rows.some((row) => row.key === "ag:other"));
+
+  // A real host status change refreshes; an answer-only change does not.
+  state.records = state.records.map((item) =>
+    item.id === "other" ? { ...item, status: "done", finishedAt: 10_010 } : item,
+  );
+  view({ filter: "" }, current);
+  assert.equal(state.ensured, 3);
+  state.records = state.records.map((item) =>
+    item.id === "other" ? { ...item, answer: "settled text" } : item,
+  );
+  view({ filter: "" }, current);
+  assert.equal(state.ensured, 3);
+
+  // Leaving the records mode and entering it again on the same panel refreshes.
+  view.leave(current);
+  view({ filter: "" }, current);
+  assert.equal(state.ensured, 4);
+
+  // Reopening the panel or replacing the published runtime enters a new view.
+  view({ filter: "" }, panel());
+  assert.equal(state.ensured, 5);
+  const replacement = {
+    ...runtimeShared.getSnapshot(),
+    store: {
+      ensureAll() {
+        state.ensured += 1;
+      },
+      records: () => state.records,
+    },
+  };
+  runtimeShared.publish(replacement);
+  view({ filter: "" }, current);
+  assert.equal(state.ensured, 6);
+
+  runtimeShared.publish(null);
+  assert.equal(view({ filter: "" }, current).emptyText, "askRecordsModuleOff");
+  assert.equal(state.ensured, 6);
+  runtimeShared.publish(replacement);
+  view({ filter: "" }, current);
+  assert.equal(state.ensured, 7);
+});
+
 test("a filter keeps group order, drops the global note, and explains a miss", () => {
   const { view, panel } = setupView();
   const matched = view({ filter: "workspace one" }, panel());

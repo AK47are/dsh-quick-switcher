@@ -221,10 +221,14 @@ test("a job streams into its record and settles on the channel", async () => {
   const events = eventsOf(response);
   assert.deepEqual(
     events.map((event) => event.type),
-    ["hello", "delta", "reasoning", "record", "record"],
+    ["hello", "record", "delta", "reasoning", "record", "record"],
   );
   assert.deepEqual(events[0].runningIds, []);
-  assert.equal(events[1].text, "hello");
+  // Other pages learn about the running record as soon as the task exists,
+  // before the first token or a later settle needs a list refresh.
+  assert.equal(events[1].record.status, "running");
+  assert.equal(events[1].record.id, "ask-1");
+  assert.equal(events[2].text, "hello");
   assert.equal(events.at(-1).record.status, "done");
 
   const late = fakeResponse();

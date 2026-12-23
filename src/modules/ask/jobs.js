@@ -354,6 +354,9 @@ export function createAskJobs({
       writes: Promise.resolve(),
     };
     jobs.set(record.id, job);
+    // Announce the running snapshot as soon as the task exists so other pages
+    // can show a new cross-session record without polling the full list.
+    broadcast({ type: ASK_EVENTS.record, record });
     void run(job);
     return true;
   }

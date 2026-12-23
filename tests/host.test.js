@@ -342,10 +342,12 @@ test("the ask route creates a record and the channel carries its answer", async 
   const events = eventsOf(eventsResponse);
   assert.deepEqual(
     events.map((event) => event.type),
-    ["hello", "delta", "delta", "record", "record"],
+    ["hello", "record", "delta", "delta", "record", "record"],
   );
   assert.equal(events[0].counts.global, 0);
-  assert.equal(events[1].text, "side ");
+  assert.equal(events[1].record.status, "running");
+  assert.equal(events[1].record.id, "ask-events");
+  assert.equal(events[2].text, "side ");
   assert.equal(events.at(-1).record.status, "done");
   assert.equal(events.at(-1).record.id, "ask-events");
 });
